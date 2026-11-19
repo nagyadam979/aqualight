@@ -1,0 +1,284 @@
+#include "local_sampling.h"
+
+#include <driver/gpio.h>
+#include <driver/i2c_master.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+namespace aqua::sampling {
+namespace {
+
+constexpr uint64_t SlotUs = 5000000;
+constexpr uint8_t Address = 0x38;
+constexpr uint8_t BusyBit = 0x80;
+constexpr uint8_t CalibratedBit = 0x08;
+constexpr uint8_t InitFailed = 253;
+constexpr uint8_t InvalidSample = 254;
+constexpr int TransferTimeoutMs = 10;
+
+// The pinned C3 driver can perform up to two hardware bus clears (~51 ms
+// each) and multiple 10 ms waits inside one synchronous short transfer.
+constexpr uint64_t TransferUs = 180000;
+constexpr uint64_t ReleaseUs = 60000;
+// Six transfers, cold-start/reset/command/conversion waits (231 ms),
+// GPIO and driver setup, and a separately reserved bus release.
+constexpr uint64_t AttemptUs = 1450000;
+
+portMUX_TYPE snapshotMux = portMUX_INITIALIZER_UNLOCKED;
+SensorSnapshot published;
+
+uint64_t nowUs() { return esp_timer_get_time(); }
+uint32_t toMs(uint64_t us) { return static_cast<uint32_t>(us / 1000); }
+
+bool fits(uint64_t now, uint64_t deadline, uint64_t duration) {
+  return now < deadline && duration < deadline - now;
+}
+
+void waitUntil(uint64_t target) {
+  for (uint64_t now = nowUs(); now < target; now = nowUs()) {
+    constexpr uint32_t TickUs = 1000000 / configTICK_RATE_HZ;
+    const auto ticks = static_cast<TickType_t>((target - now) / TickUs);
+    vTaskDelay(ticks > 0 ? ticks : 1);
+  }
+}
+
+void publish(const SensorSnapshot &state) {
+  portENTER_CRITICAL(&snapshotMux);
+  published = state;
+  portEXIT_CRITICAL(&snapshotMux);
+}
+
+struct Lines {
+  bool sda;
+  bool scl;
+};
+
+// This worker exclusively owns I2C0. Transfers are short, synchronous and
+// send STOP. There are no background completions to leak into another slot.
+class Aht20 {
+ public:
+  explicit Aht20(const Pins &pins)
+      : sda(static_cast<gpio_num_t>(pins.sda)), scl(static_cast<gpio_num_t>(pins.scl)) {}
+
+  Lines lines() const { return {gpio_get_level(sda) != 0, gpio_get_level(scl) != 0}; }
+
+  bool initialize(uint64_t deadline) {
+    if (!bus) {
+      i2c_master_bus_config_t config = {};
+      config.i2c_port = I2C_NUM_0;
+      config.sda_io_num = sda;
+      config.scl_io_num = scl;
+      config.clk_source = I2C_CLK_SRC_DEFAULT;
+      config.glitch_ignore_cnt = 7;
+      config.flags.enable_internal_pullup = true;
+      if (i2c_new_master_bus(&config, &bus) != ESP_OK) return false;
+    }
+    if (!device) {
+      i2c_device_config_t config = {};
+      config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+      config.device_address = Address;
+      config.scl_speed_hz = 100000;
+      config.scl_wait_us = 1000;
+      if (i2c_master_bus_add_device(bus, &config, &device) != ESP_OK) return false;
+    }
+
+    // Preserve the sensor's power-up/reset/calibration sequence. Only the
+    // first initialization needs the power-up delay.
+    if (!poweredUp) {
+      if (!wait(100, deadline)) return false;
+      poweredUp = true;
+    }
+    const uint8_t reset[] = {0xba};
+    const uint8_t calibrate[] = {0xbe, 0x08, 0x00};
+    const uint8_t statusCommand[] = {0x71};
+    uint8_t status = 0;
+    return write(reset, sizeof(reset), deadline) && wait(30, deadline) &&
+           write(calibrate, sizeof(calibrate), deadline) && wait(10, deadline) &&
+           write(statusCommand, sizeof(statusCommand), deadline) &&
+           receive(&status, 1, deadline) && status != 0xff && (status & CalibratedBit) != 0 &&
+           wait(10, deadline);
+  }
+
+  uint8_t read(float &temperature, float &humidity, uint64_t deadline) const {
+    const uint8_t trigger[] = {0xac, 0x33, 0x00};
+    uint8_t data[7];
+    if (!write(trigger, sizeof(trigger), deadline)) return 2;
+    if (!wait(81, deadline) || !receive(data, sizeof(data), deadline)) return 3;
+    if (data[0] & BusyBit) return 1;
+
+    uint8_t crc = 0xff;
+    for (unsigned byte = 0; byte < 6; ++byte) {
+      crc ^= data[byte];
+      for (unsigned bit = 0; bit < 8; ++bit) {
+        crc = (crc & 0x80) ? (crc << 1) ^ 0x31 : crc << 1;
+      }
+    }
+    if (crc != data[6]) return 4;
+    if (!(data[0] & CalibratedBit)) return 3;
+
+    const uint32_t rawHumidity = (uint32_t(data[1]) << 12) | (uint32_t(data[2]) << 4) | (data[3] >> 4);
+    const uint32_t rawTemperature = (uint32_t(data[3] & 0x0f) << 16) | (uint32_t(data[4]) << 8) | data[5];
+    temperature = rawTemperature * (200.0f / 1048576) - 50;
+    humidity = rawHumidity * (100.0f / 1048576);
+    return 0;
+  }
+
+  void release() const {
+    // On failure reset the controller FSM and attempt a finite bus clear
+    // (nine SCL pulses on C3, capped by the driver's hardware-clear timeout).
+    // An externally held line can remain low after the controller releases it.
+    if (bus) i2c_master_bus_reset(bus);
+  }
+
+ private:
+  bool wait(uint32_t ms, uint64_t deadline) const {
+    const auto now = nowUs();
+    const uint64_t duration = uint64_t(ms) * 1000;
+    if (!fits(now, deadline, duration)) return false;
+    waitUntil(now + duration);
+    return nowUs() < deadline;
+  }
+
+  bool write(const uint8_t *data, size_t size, uint64_t deadline) const {
+    return fits(nowUs(), deadline, TransferUs) &&
+           i2c_master_transmit(device, data, size, TransferTimeoutMs) == ESP_OK && nowUs() < deadline;
+  }
+
+  bool receive(uint8_t *data, size_t size, uint64_t deadline) const {
+    return fits(nowUs(), deadline, TransferUs) &&
+           i2c_master_receive(device, data, size, TransferTimeoutMs) == ESP_OK && nowUs() < deadline;
+  }
+
+  const gpio_num_t sda, scl;
+  i2c_master_bus_handle_t bus = nullptr;
+  i2c_master_dev_handle_t device = nullptr;
+  bool poweredUp = false;
+};
+
+void captureErrorLines(SensorSnapshot &state, Lines lines) {
+  state.lastSdaHigh = lines.sda;
+  state.lastSclHigh = lines.scl;
+  if (!state.diagnostics.haveError) {
+    state.firstSdaHigh = lines.sda;
+    state.firstSclHigh = lines.scl;
+  }
+}
+
+bool attempt(Aht20 &sensor, SensorSnapshot &state, uint64_t deadline) {
+  if (!state.ready) {
+    const auto start = nowUs();
+    state.ready = sensor.initialize(deadline);
+    const auto end = nowUs();
+    state.probe = -1;
+    if (!state.ready) {
+      captureErrorLines(state, sensor.lines());
+      // Do not probe after a failed transfer. The pinned IDF C3 driver can
+      // retain receive state, while probe installs a shorter command array
+      // without clearing it; its ISR can then write through an invalid pointer.
+      // Keep the probe result unknown and retain the original failure/lines.
+    }
+    state.diagnostics.recordInit(state.ready, state.ready ? 0 : InitFailed,
+                                  toMs(end - start), toMs(nowUs()));
+    if (!state.ready) {
+      sensor.release();
+      return false;
+    }
+  }
+
+  const auto start = nowUs();
+  float temperature = NAN, humidity = NAN;
+  uint8_t status = sensor.read(temperature, humidity, deadline);
+  const auto end = nowUs();
+  if (status == 0 && end >= deadline) status = 3;
+  if (status == 0 && (!std::isfinite(temperature) || !std::isfinite(humidity) ||
+      temperature < -40 || temperature > 85 || humidity < 0 || humidity > 100)) {
+    status = InvalidSample;
+  }
+  const bool good = (status == 0);
+  if (!good) captureErrorLines(state, sensor.lines());
+  state.diagnostics.recordRead(good, status, toMs(end - start), toMs(end));
+  state.ready = good;
+  if (!good) {
+    sensor.release();
+    return false;
+  }
+  state.sampleAt = toMs(end);
+  state.temperature = temperature;
+  state.humidity = humidity;
+  state.sampled = true;
+  return true;
+}
+
+void accountMisses(SensorSnapshot &state, uint64_t misses, uint64_t observedAt) {
+  state.okay = false;
+  state.temperature = state.humidity = NAN;
+  state.missedSlots += misses;
+  state.slotId += misses;
+  state.completedUs = observedAt;
+  publish(state);
+}
+
+}  // namespace
+
+SensorSnapshot snapshot() {
+  portENTER_CRITICAL(&snapshotMux);
+  const auto state = published;
+  portEXIT_CRITICAL(&snapshotMux);
+  return state;
+}
+
+void worker(void *argument) {
+  const auto &pins = *static_cast<const Pins *>(argument);
+  // Keep driver fault reporting off the shared serial console. The worker
+  // exposes the failure, duration, probe and line levels in its RAM snapshot.
+  esp_log_level_set("i2c.master", ESP_LOG_NONE);
+  uint64_t due = nowUs();
+  Aht20 sensor(pins);
+  SensorSnapshot state;
+
+  for (;;) {
+    waitUntil(due);
+    auto started = nowUs();
+
+    // Account for elapsed slots in one step, then consider the current one.
+    const auto skipped = (started - due) / SlotUs;
+    if (skipped) {
+      accountMisses(state, skipped, started);
+      due += skipped * SlotUs;
+      started = nowUs();
+    }
+    const auto next = due + SlotUs;
+    if (!fits(started, next, AttemptUs)) {
+      accountMisses(state, 1, started);
+      due = next;
+      continue;
+    }
+
+    state.okay = attempt(sensor, state, started + AttemptUs - ReleaseUs);
+    if (!state.okay) {
+      const auto retry = nowUs();
+      if (fits(retry, next, AttemptUs)) {
+        state.okay = attempt(sensor, state, retry + AttemptUs - ReleaseUs);
+      }
+    }
+
+    if (state.okay) {
+      ++state.validSlots;
+    } else {
+      state.temperature = state.humidity = NAN;
+      ++state.failedSlots;
+    }
+    const auto lines = sensor.lines();
+    state.sdaHigh = lines.sda;
+    state.sclHigh = lines.scl;
+    ++state.slotId;
+    state.completedUs = nowUs();
+    publish(state);
+    if (pins.onSlot) pins.onSlot(state);
+    due = next;
+  }
+}
+
+}  // namespace aqua::sampling

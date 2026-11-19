@@ -7,6 +7,7 @@ implementation. cJSON remains responsible for JSON syntax and envelope schema.
 from pathlib import Path
 import os
 import re
+import runpy
 import subprocess
 import tempfile
 
@@ -20,9 +21,10 @@ def region(begin, end=None):
     return source[start:source.index(end, start)] if end else source[start:]
 
 
-def preprocess(text, ble):
+def preprocess(text, ble, enabled=None):
+    feature = [f"-DLED_BLE_ENABLED={int(enabled if enabled is not None else ble)}"]
     result = subprocess.run([
-        compiler, "-E", "-P", "-x", "c++", f"-DLED_BLE_ONLY={int(ble)}",
+        compiler, "-E", "-P", "-x", "c++", f"-DLED_BLE_ONLY={int(ble)}", *feature,
         "-DARDUINO_USB_MODE=1", "-DARDUINO_USB_CDC_ON_BOOT=1", "-",
     ], input=text, capture_output=True, text=True, check=True)
     return result.stdout
@@ -32,6 +34,23 @@ setup = region("void setup()", "\nvoid loop()")
 loop = region("void loop()")
 ble_setup, ble_loop = preprocess(setup, True), preprocess(loop, True)
 normal_setup = preprocess(setup, False)
+production_setup = preprocess(setup, False, True)
+production_loop = preprocess(loop, False, True)
+assert "maintenance::begin(" in production_setup, "Local ArduinoOTA must remain available"
+assert "ledota::poll(healthy, !settingsDirty && storageOk)" in production_loop
+for token in ("startNetwork();", "configureRoutes();", "blelink::begin(", "ledota::begin(MASTER && !1)"):
+    assert token in production_setup, f"Coexisting BLE setup missing {token}"
+for token in ("pollBle(now)", "pollMesh(now)", "server.handleClient()", "updateNetwork(now)", "updateRadioPolicy(now)"):
+    assert token in production_loop, f"Coexisting BLE loop missing {token}"
+production_transport_gate = re.search(r"const bool transportHealthy\s*=\s*([^;]+);", production_loop).group(1)
+assert production_transport_gate.strip() == "serverStarted && maintenance::localOtaReady() && blelink::ready()"
+assert "bleClientValidated" not in production_transport_gate and "connected()" not in production_transport_gate, "Production validation must not wait for a phone"
+assert "AquaLight terrarium" in production_setup and "AquaLight LED-szalag" in production_setup
+for state in (preprocess(region("String buildState()", "\nvoid sendState()"), True),
+              preprocess(region("String buildState()", "\nvoid sendState()"), False, True)):
+    assert "blelink::ready()" in state and "blelink::connected()" in state
+production_usb = preprocess(region("void pollUsbStatus(", "\nvoid setup()"), False, True)
+assert "blelink::ready()" in production_usb and "blelink::connected()" in production_usb
 for token in ("startNetwork(", "configureRoutes(", "WiFi.", "boardlink::", "configTzTime(",
               "maintenance::begin(", "maintenance::poll(", "server.handleClient("):
     assert token not in ble_setup + ble_loop, f"BLE-only runtime must not start {token}"
@@ -41,17 +60,24 @@ deferred_save = ble_loop.index("if (settingsDirty")
 assert re.search(r"\bnow\s*=\s*millis\(\)", ble_loop[ble_loop.index("pollBle(now)"):deferred_save]), \
     "Refresh time after BLE mutations before debounce arithmetic can underflow"
 assert "startNetwork();" in normal_setup and "configureRoutes();" in normal_setup
-assert "ledota::begin(MASTER)" in normal_setup and "maintenance::begin(" in normal_setup
+assert "ledota::begin(MASTER && !0)" in normal_setup and "maintenance::begin(" in normal_setup
 assert ble_setup.index("xTaskCreate(controlWorker") < ble_setup.index("blelink::begin(")
-assert ble_setup.index("xTaskCreate(sensorWorker") < ble_setup.index("blelink::begin(")
+assert ble_setup.index("xTaskCreate(aqua::sampling::worker") < ble_setup.index("blelink::begin(")
 ble_state = preprocess(region("String buildState()", "\nvoid sendState()"), True)
 ble_usb = preprocess(region("void pollUsbStatus(", "\nvoid setup()"), True)
 assert "WiFi." not in ble_state + ble_usb and "boardlink::counters()" not in ble_usb
 ble_poll = region("void pollBle(", "\n#endif")
-for forbidden_path in ("/api/wifi", "/api/peer/", "/api/update/check", "/api/maintenance/ap"):
+for forbidden_path in ("/api/wifi", "/api/peer/", "/api/update/check"):
     assert forbidden_path not in ble_poll, f"Unexpected Bluetooth command admission: {forbidden_path}"
+ble_admission = region("bool admittedBleMutation(", "\nvoid pollBle(")
+assert "/api/maintenance/ap" in preprocess(ble_admission, False, True)
+assert "/api/maintenance/ap" not in preprocess(ble_admission, True)
+assert "admittedBleMutation(path->valuestring)" in ble_poll
+assert "accessPointPolicy.force(millis());" in production_setup
+assert "setAccessPoint(true);" not in ble_setup
+assert production_setup.index("startNetwork();") < production_setup.index("accessPointPolicy.force(millis());")
 assert re.search(r"flatBleEnvelope\(payload,\s*length\)\s*\?\s*cJSON_ParseWithLengthOpts", ble_poll)
-assert "end == payload + length" in ble_poll and "executeMutation(path->valuestring, *request)" in ble_poll
+assert "end == payload + length" in ble_poll and "executeMutation(path->valuestring, *request, TimeSource::Ble)" in ble_poll
 
 
 def function(text, signature):
@@ -73,7 +99,7 @@ assert len(assignments) == 1
 successful_mutation = function(ble_poll, "if (status < 400)")
 assert re.search(r'if\s*\(!strcmp\(path->valuestring,\s*"/api/time"\)\)\s*'
                  r'bleClientValidated\s*=\s*true\s*;', successful_mutation)
-assert ble_poll.index("executeMutation(path->valuestring, *request)") < ble_poll.index(successful_mutation)
+assert ble_poll.index("executeMutation(path->valuestring, *request, TimeSource::Ble)") < ble_poll.index(successful_mutation)
 transport_gate = re.search(r"const bool transportHealthy\s*=\s*([^;]+);", ble_loop).group(1)
 health_gate = re.search(r"const bool healthy\s*=\s*([^;]+);", ble_loop).group(1)
 assert "blelink::ready()" in transport_gate and "bleClientValidated" in transport_gate
@@ -89,6 +115,11 @@ CHECKS = r'''
 TESTS = r'''
 bool accepts(const std::string &text) { return flatBleEnvelope(text.c_str(), text.size()); }
 int main() {
+  for (const char* path : {"/api/mode", "/api/manual", "/api/program", "/api/time"})
+    assert(admittedBleMutation(path));
+  assert(admittedBleMutation("/api/maintenance/ap") == !LED_BLE_ONLY);
+  for (const char* path : {"/api/wifi", "/api/peer/manual", "/api/update/check", "/api/maintenance/ap/extra"})
+    assert(!admittedBleMutation(path));
   assert(accepts(R"({"method":"GET","path":"/api/state","form":""})"));
   assert(accepts(R"({"method":"POST","path":"/api/program","form":"warmPoints=0,0;720,50&coolPoints=0,0;720,50"})"));
   assert(accepts(R"({"form":"literal={}[]\"more\"\\end"})"));
@@ -120,11 +151,12 @@ with tempfile.TemporaryDirectory(prefix="aqualight-ble-app-") as directory:
     temp = Path(directory)
     cpp, binary = temp / "check.cpp", temp / "check"
     cpp.write_text(CHECKS + production + TESTS)
-    subprocess.run([
-        compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
-        "-fsanitize=address,undefined", "-fno-omit-frame-pointer", str(cpp), "-o", str(binary),
-    ], check=True)
-    subprocess.run([str(binary)], check=True)
+    for pilot in (0, 1):
+        subprocess.run([
+            compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", f"-DLED_BLE_ONLY={pilot}",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", str(cpp), "-o", str(binary),
+        ], check=True)
+        subprocess.run([str(binary)], check=True)
 
 
 # Compile the production OTA poll and its actual conditional constants, rather
@@ -154,14 +186,17 @@ int esp_ota_mark_app_invalid_rollback_and_reboot() { ++rolledBack; return -1; }
 struct { void restart() { assert(false); } } ESP;
 void xTaskNotifyGive(void *) { assert(false); }
 bool requestCheck() { assert(false); return false; }
-bool bleReady = true, bleClientValidated = false;
+bool bleReady = true, bleClientValidated = false, serverStarted = true;
 namespace blelink { bool ready() { return bleReady; } }
+namespace maintenance { bool otaReady = true; bool localOtaReady() { return otaReady; } }
 bool pwmOk = true, storageOk = true, controlTaskHandle = true;
 bool sensorTaskHandle = true, controlHealthy = true;
 '''
 ota_fixture += preprocess(constants, True)
 ota_fixture += "\nnamespace normal {\n" + preprocess(constants, False) + "\n}\n"
 ota_fixture += "bool appHealthy() { const bool transportHealthy = " + transport_gate
+ota_fixture += "; return " + health_gate + "; }\n"
+ota_fixture += "bool productionHealthy() { const bool transportHealthy = " + production_transport_gate
 ota_fixture += "; return " + health_gate + "; }\n"
 ota_fixture += function(cloud, "void poll(bool applicationHealthy, bool canReboot)")
 ota_fixture += r'''
@@ -176,6 +211,12 @@ int main() {
   static_assert(normal::VALIDATION_DEADLINE_MS == 60000);
   static_assert(MIN_VALIDATION_MS == 10000 && HEALTH_STABLE_MS == 3000);
   static_assert(normal::MIN_VALIDATION_MS == MIN_VALIDATION_MS && normal::HEALTH_STABLE_MS == HEALTH_STABLE_MS);
+  // Production requires both transports to initialize, without a phone command.
+  assert(!bleClientValidated && productionHealthy());
+  bleReady = false; assert(!productionHealthy()); bleReady = true;
+  serverStarted = false; assert(!productionHealthy()); serverStarted = true;
+  maintenance::otaReady = false; assert(!productionHealthy()); maintenance::otaReady = true;
+  assert(productionHealthy());
   // Evaluate the compiled main-loop gate, including each local health input.
   assert(!appHealthy()); // BLE ready but no successful phone/time command.
   bleClientValidated = true; assert(appHealthy());
@@ -218,3 +259,29 @@ with tempfile.TemporaryDirectory(prefix="aqualight-ble-ota-") as directory:
         "-x", "c++", "-", "-o", str(binary),
     ], input=ota_fixture, text=True, check=True)
     subprocess.run([str(binary)], check=True)
+
+
+# Reuse the actual state serializers and maximum-schedule/escaped-SSID fixture.
+# The additional BLE diagnostics must fit both ESP-NOW and the 6144-byte BLE
+# response envelope for each production board, including a disconnected phone.
+state_fixture = runpy.run_path(str(ROOT / "test_peer_state_payload.py"))
+state_test = state_fixture["main_test"]
+state_test.__globals__["FIXTURE"] = r'''
+#define LED_BLE_ENABLED 1
+#include "ble_link.h"
+namespace blelink {
+bool ready() { return true; }
+bool connected() { return false; }
+Counters counters() {
+  Counters value;
+  value.rxFrames = value.txFrames = value.rxInvalid = value.rxQueueDrops = value.responseTimeouts = UINT32_MAX;
+  return value;
+}
+}
+uint32_t bleReplyFailures = UINT32_MAX;
+''' + state_fixture["FIXTURE"]
+state_test.__globals__["TEST"] = state_fixture["TEST"].replace(
+    "assert(expected.length() <= boardlink::STATE_LIMIT);",
+    'assert(expected.length() <= boardlink::STATE_LIMIT);\n'
+    '  assert(expected.length() + sizeof(R"({"status":200,"body":})") - 1 <= blelink::RESPONSE_LIMIT);')
+state_test()

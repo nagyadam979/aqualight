@@ -87,7 +87,7 @@ def _enabled_define(value):
             setting = 1
     else:
         return False
-    return name == "LED_BLE_ONLY" and str(setting).strip() not in ("0", "False", "false", "")
+    return name in ("LED_BLE_ONLY", "LED_BLE_ENABLED") and str(setting).strip() not in ("0", "False", "false", "")
 
 
 def _definitions(values):
@@ -102,7 +102,7 @@ def _definitions(values):
 
 
 def configure_platformio(env):
-    """Normal builds must not read, require or create a BLE credential file."""
+    """Only BLE-enabled builds read the existing private pairing configuration."""
     enabled = env.get("PIOENV") == "aqualight_ble"
     definitions = _definitions(env.get("CPPDEFINES", []))
     if hasattr(env, "ParseFlags"):

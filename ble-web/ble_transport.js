@@ -10,7 +10,7 @@
     info: 'a9f00004-7e2a-4d76-9c43-819d9b3b6a10'
   });
   const HEADER = 10, REQUEST_LIMIT = 2048, RESPONSE_LIMIT = 6144;
-  const POST_PATHS = new Set(['/api/mode', '/api/manual', '/api/program', '/api/time']);
+  const POST_PATHS = new Set(['/api/mode', '/api/manual', '/api/program', '/api/time', '/api/maintenance/ap']);
 
   class BleTransport extends EventTarget {
     constructor(options = {}) {
@@ -66,7 +66,7 @@
       this.failSession(new Error('A Bluetooth-kapcsolat bontva. A parancsokat nem küldjük újra.'));
     }
 
-    async connect() {
+    async connect(expectedChannels) {
       if (!this.supported) throw new Error('Ehhez Android Chrome és HTTPS-en megnyitott oldal szükséges.');
       if (this.connecting) throw new Error('A Bluetooth-kapcsolódás már folyamatban van.');
       if (this.connected) return this.info;
@@ -102,6 +102,8 @@
               !Number.isInteger(info.responseLimit) || info.responseLimit < 1 || info.responseLimit > RESPONSE_LIMIT ||
               ![1, 2].includes(info.channels) || typeof info.version !== 'string' || !info.version || info.version.length > 64)
             throw new Error('A vezérlő Bluetooth-protokollja nem támogatott.');
+          if (expectedChannels !== undefined && info.channels !== expectedChannels)
+            throw new Error('Másik vezérlőt választottál. Ehhez az oldalhoz ' + (expectedChannels === 1 ? 'az egycsatornás led-szallag' : 'a kétcsatornás terrárium') + ' szükséges.');
           this.info = Object.freeze({...info, maxFrame});
           this.nextId = 1;
           this.connected = true; this.connecting = false;

@@ -6,6 +6,95 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
+MAIN = (ROOT / "src/main.cpp").read_text()
+HISTORY_GLOBALS = MAIN[MAIN.index("aqua::history::Window sensorHistoryWindow;"):MAIN.index(
+    "#endif\nenum class TimeSource")]
+SET_CLOCK_SOURCE = MAIN[MAIN.index("void setClockSource("):MAIN.index("\nbool readClock(")]
+SUBMIT_HISTORY = MAIN[MAIN.index("void submitHistorySample("):MAIN.index("\nvoid pollSensorHistory(")]
+
+HANDOFF_STUBS = r'''
+#include <atomic>
+#include <cassert>
+#include <sys/time.h>
+#include <vector>
+#include "local_sampling.h"
+#include "sensor_history.h"
+
+#define AQUA_SENSOR_HISTORY 1
+constexpr uint64_t MIN_EPOCH = 1704067200ULL, MAX_EPOCH = 4102444799ULL;
+int criticalDepth = 0;
+using portMUX_TYPE = int;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(mux) do { assert((mux) == &historyClockMux && criticalDepth == 0); ++criticalDepth; } while (0)
+#define portEXIT_CRITICAL(mux) do { assert((mux) == &historyClockMux && criticalDepth == 1); --criticalDepth; } while (0)
+using QueueHandle_t = void *;
+constexpr int pdTRUE = 1;
+std::vector<aqua::history::Record> queuedRecords;
+bool queueFull = false;
+int xQueueSend(QueueHandle_t queue, const aqua::history::Record *record, int wait) {
+  assert(queue && wait == 0 && criticalDepth == 0);
+  if (queueFull) return 0;
+  queuedRecords.push_back(*record);
+  return pdTRUE;
+}
+enum class TimeSource { None, Browser, Ntp };
+std::atomic<TimeSource> timeSource{TimeSource::None};
+uint64_t monotonicUs = 0, wallUs = 0;
+uint64_t esp_timer_get_time() { return monotonicUs; }
+int fakeGettimeofday(timeval *wall, void *) {
+  assert(criticalDepth == 0);
+  wall->tv_sec = wallUs / 1000000;
+  wall->tv_usec = wallUs % 1000000;
+  return 0;
+}
+#define gettimeofday fakeGettimeofday
+'''
+
+HANDOFF_CHECKS = r'''
+void submit(uint64_t atUs, bool okay, float temperature = 0) {
+  aqua::sampling::SensorSnapshot sample;
+  sample.okay = okay;
+  sample.temperature = temperature;
+  sample.humidity = 40;
+  sample.completedUs = atUs;
+  submitHistorySample(sample);
+}
+
+int main() {
+  using namespace aqua::history;
+  constexpr uint32_t start = windowStart(MIN_EPOCH) + WINDOW_SECONDS;
+  sensorHistoryQueue = &queuedRecords;
+  submit(0, true, 90);
+  assert(!sensorHistoryWindow.current.count && queuedRecords.empty());
+
+  monotonicUs = 1000000;
+  wallUs = (start + 589) * 1000000ULL + 900000;
+  setClockSource(TimeSource::Browser);
+  submit(2000000, true, 20);
+  submit(7000000, true, 24);
+  // Clock correction cannot reassign samples that have already completed.
+  monotonicUs = 8000000;
+  wallUs = (start + WINDOW_SECONDS) * 1000000ULL;
+  setClockSource(TimeSource::Ntp);
+  submit(7950000, true, 85);  // Completion before the new anchor is ambiguous.
+  submit(9000000, false);  // An attempted slot may close a window without adding a sample.
+  assert(queuedRecords.size() == 1 && queuedRecords[0].start == start);
+  assert(queuedRecords[0].count == 2 && queuedRecords[0].temperatureMean == 22);
+
+  submit(14000000, true, 26);
+  queueFull = true;
+  monotonicUs = 15000000;
+  wallUs = (start + 2 * WINDOW_SECONDS) * 1000000ULL;
+  setClockSource(TimeSource::Browser);
+  submit(15000000, true, 31);
+  assert(droppedHistoryWindows == 1 && queuedRecords.size() == 1);
+  assert(sensorHistoryWindow.current.temperatureMean == 31 && sensorHistoryWindow.current.count == 1);
+  setClockSource(TimeSource::None);
+  submit(20000000, true, 95);
+  assert(sensorHistoryWindow.current.count == 1);
+}
+'''
+
 CHECKS = r'''
 #include <cassert>
 #include <cmath>
@@ -170,6 +259,13 @@ with tempfile.TemporaryDirectory(prefix="aqualight-history-") as directory:
     ], check=True)
     subprocess.run([str(binary)], check=True)
     print("PASS sensor history: UTC alignment, partial windows, gaps, population statistics, clock correction, CRC and rotation")
+    source.write_text(HANDOFF_STUBS + HISTORY_GLOBALS + SET_CLOCK_SOURCE + SUBMIT_HISTORY + HANDOFF_CHECKS)
+    subprocess.run([
+        os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
+        "-I", str(ROOT / "src"), str(source), "-o", str(binary),
+    ], check=True)
+    subprocess.run([str(binary)], check=True)
+    print("PASS sensor history handoff: RAM UTC timestamp, correction preserves accumulated samples, failed-slot rollover, bounded overflow")
     # Use the real POSIX storage operations in an isolated directory. Stub
     # only the ESP partition and LittleFS mounting APIs.
     (temporary / "littlefs").mkdir()

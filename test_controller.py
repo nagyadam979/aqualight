@@ -482,9 +482,10 @@ power_start = source.index("#ifndef LED_WIFI_TX_POWER")
 power_macro = source[power_start:source.index("#endif", power_start) + len("#endif")]
 network_helpers = source[source.index("void applyWifiPower()"):source.index("\nvoid startNetwork()")]
 network_update = source[source.index("void updateNetwork(uint32_t now)"):source.index("\nvoid initializeClock(")]
-recovery_helpers = source[source.index("void initializeClock("):source.index("\nvoid captureSensorErrorLines()") ]
+recovery_helpers = source[source.index("void initializeClock("):source.index("\nString jsonString(") ]
+clock_source = source[source.index("void setClockSource("):source.index("\nbool readClock(")]
 network_code = (NETWORK_STUBS + network_constants + "\n" + power_macro +
-                "\nuint32_t staNextRetryDelay=STA_RETRY_MIN_MS;\n" + network_helpers + network_update + recovery_helpers + NETWORK_CHECKS)
+                "\nuint32_t staNextRetryDelay=STA_RETRY_MIN_MS;\n" + network_helpers + network_update + clock_source + recovery_helpers + NETWORK_CHECKS)
 assert "WiFi.setAutoReconnect(false)" in source
 assert 'preferences.isKey("net_reboots") ? preferences.getUChar("net_reboots", 255) : 0' in source
 assert source.index('const uint32_t recoveryMarker = wifiRecoveryClockMarker;', source.index('void setup()')) < source.index('wifiRecoveryClockMarker = 0;', source.index('void setup()')) < source.index('pwmOk = startPwm();', source.index('void setup()'))

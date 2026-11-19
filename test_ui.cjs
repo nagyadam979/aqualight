@@ -527,6 +527,7 @@ async function bleModeUiTest() {
         if (this.holdTime) await new Promise(resolve => { this.releaseTime = resolve; });
         this.data.timeSource = 'ble'; this.data.clockValid = true;
       }
+      if (route === '/api/maintenance/ap') { this.data.network = {...this.data.network, apActive: true, apSsid: 'AquaLight-strip', apIp: '192.168.4.1'}; this.data.maintenance.localOtaReady = true; }
       if (route === '/api/mode') this.data.mode = body.mode;
       if (route === '/api/program') for (const channel of ['warm', 'cool']) this.data.schedule[channel] = body[channel + 'Points'].split(';').map(point => {
         const [minute, level] = point.split(',').map(Number); return {minute, level};
@@ -535,7 +536,7 @@ async function bleModeUiTest() {
     }
   }
   const adapter = new Adapter(), view = meshView(2, '?target=peer&channels=1', 'standalone', adapter);
-  adapter.data = view.model.data;
+  adapter.data = view.model.data; adapter.data.mesh.role = 'master';
   await flush(); await flush();
   assert.equal(view.run('bleMode'), true); assert.equal(view.run('peerTarget'), false); assert.equal(view.run('single'), false);
   assert.equal(adapter.connects, 0); assert.equal(view.run('online'), false);
@@ -546,6 +547,11 @@ async function bleModeUiTest() {
   assert.equal(view.nodes.get('temperature').textContent, '—');
   await view.run('connectBle()');
   assert.equal(adapter.connects, 1); assert.equal(view.run('online'), true);
+  assert.equal(view.nodes.get('localAccessSection').hidden, true);
+  assert.equal(view.nodes.get('maintenanceApAction').hidden, true);
+  assert.equal(view.nodes.get('startMaintenanceAp').disabled, true);
+  await view.run('startMaintenanceAp()');
+  assert.equal(adapter.calls.filter(call => call.route === '/api/maintenance/ap').length, 0);
   assert.equal(view.nodes.get('bleConnect').disabled, true); assert.equal(view.nodes.get('bleDisconnect').disabled, false);
   assert.match(view.nodes.get('bleStatus').textContent, /órát a telefon idejére állítottuk/);
   assert.match(view.nodes.get('timeInfo').textContent, /Bluetoothon, a telefon idejéről/);
@@ -587,8 +593,36 @@ async function bleModeUiTest() {
   const wrongBoard = meshView(2, '', 'standalone', wrong); wrong.data = wrongBoard.model.data;
   await flush(); await wrongBoard.run('connectBle()');
   assert.equal(wrong.connected, false); assert.equal(wrongBoard.run('online'), false);
-  assert.match(wrongBoard.nodes.get('bleStatus').textContent, /kétcsatornás terráriumhoz/);
+  assert.match(wrongBoard.nodes.get('bleStatus').textContent, /kétcsatornás terrárium/);
   assert.equal(wrong.calls.length, 0);
+  const stripAdapter = new Adapter(); stripAdapter.channels = 1;
+  const strip = meshView(1, '', 'slave', stripAdapter); stripAdapter.data = strip.model.data;
+  await flush(); await strip.run('connectBle()');
+  assert.equal(strip.run('single'), true); assert.equal(strip.run('online'), true);
+  assert.equal(strip.nodes.get('deviceName').textContent, 'led-szallag');
+  assert.equal(strip.nodes.get('localAccessSection').hidden, false);
+  assert.equal(strip.nodes.get('maintenanceApAction').hidden, false);
+  assert.equal(strip.nodes.get('startMaintenanceAp').disabled, false);
+  assert.equal(strip.nodes.get('networkSettings').hidden, true);
+  assert.equal(strip.nodes.get('firmwareUpdateSection').hidden, true);
+  await strip.run('startMaintenanceAp()');
+  assert.equal(stripAdapter.calls.filter(call => call.route === '/api/maintenance/ap').length, 1);
+  assert.equal(strip.nodes.get('maintenanceApName').textContent, 'AquaLight-strip');
+  assert.equal(strip.nodes.get('maintenanceApAddress').textContent, '192.168.4.1');
+  assert.equal(strip.nodes.get('localOtaStatus').textContent, 'Elérhető');
+  assert.equal(strip.nodes.get('localOtaAddress').textContent, 'led-control-1ch.local:3232');
+  stripAdapter.disconnect(); assert.equal(strip.nodes.get('startMaintenanceAp').disabled, true);
+  await strip.run('connectBle()');
+  assert.equal((strip.nodes.get('graph').innerHTML.match(/fill="url\(#/g) || []).length, 1);
+  strip.run("insertPoint('warm',600,12)"); await strip.run('saveProgram()');
+  const stripProgram = stripAdapter.calls.find(call => call.route === '/api/program');
+  assert.equal(stripProgram.body.warmPoints, stripProgram.body.coolPoints);
+  const wrongStrip = new Adapter();
+  const stripWrongBoard = meshView(1, '', 'standalone', wrongStrip); wrongStrip.data = stripWrongBoard.model.data;
+  await flush(); await stripWrongBoard.run('connectBle()');
+  assert.equal(wrongStrip.connected, false); assert.equal(stripWrongBoard.run('online'), false);
+  assert.match(stripWrongBoard.nodes.get('bleStatus').textContent, /egycsatornás led-szallag/);
+  assert.equal(wrongStrip.calls.length, 0, 'Wrong target must not read state or write time/program');
   console.log('PASS BLE UI mode: explicit connection, no HTTP/fake data, browser clock, existing program editor, disconnect controls/drafts, stale epochs and no queued mutation replay');
 }
 

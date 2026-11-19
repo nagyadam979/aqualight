@@ -13,7 +13,7 @@ struct Config {
   const char* version = "1";
 };
 // NimBLE-Arduino 2.5.2, one BLE client, one application owner task. begin()
-// starts BLE only; caller owns disabling Wi-Fi/ESP-NOW. Bond keys are managed
+// starts BLE; Wi-Fi/ESP-NOW may coexist. Bond keys are managed
 // by NimBLE. Runtime callbacks perform no application or filesystem operations.
 bool begin(const Config& config);
 void tick(uint32_t now);  // At most two RX frames and one notification attempt.

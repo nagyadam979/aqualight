@@ -35,6 +35,9 @@ class SlaveAccessPointPolicy {
   static constexpr uint32_t MAINTENANCE_MS = 600000;
 
   void force(uint32_t now) { forced_ = true; forcedAt_ = now; }
+  bool maintenanceActive(uint32_t now) const {
+    return forced_ && static_cast<uint32_t>(now - forcedAt_) < MAINTENANCE_MS;
+  }
 
   bool desired(uint32_t now, bool masterOnline, bool masterNetworkConnected, unsigned clients) {
     const bool healthy = masterOnline && masterNetworkConnected;

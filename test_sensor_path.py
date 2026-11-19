@@ -1,200 +1,389 @@
 #!/usr/bin/env python3
-"""Execute the production sensor path with controlled I2C/AHTxx doubles.
-
-Checks retry cadence, retained physical-line snapshots, invalid sample handling
-and stale library status on initialization. Does not establish hardware health.
-"""
+"""Run the production AHT20 worker against monotonic time and native I2C doubles."""
 from pathlib import Path
 import os
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-source = (ROOT / "src/main.cpp").read_text()
-start = source.index("void captureSensorErrorLines()")
-production = source[start:source.index("\nString jsonString(", start)]
 
-STUBS = r'''
+PLATFORM = r'''
+#pragma once
 #include <cassert>
-#include <cmath>
+#include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
-#include <limits>
-#include "diagnostics.h"
-#include "schedule.h"
 
-constexpr uint8_t AHTXX_NO_ERROR = 0, AHTXX_ERROR = 255, AHTXX_ADDRESS_X38 = 0x38;
-constexpr bool AHTXX_USE_READ_DATA = false;
-constexpr int I2C_SDA = 1, I2C_SCL = 3;
 using gpio_num_t = int;
-uint32_t fakeNow = 0;
-uint32_t millis() { return fakeNow; }
-int sdaHigh = 1, sclHigh = 1;
-int gpio_get_level(gpio_num_t pin) {
-  assert(pin == I2C_SDA || pin == I2C_SCL);
-  return pin == I2C_SDA ? sdaHigh : sclHigh;
+using esp_err_t = int;
+constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 1, ESP_FAIL = 2;
+constexpr int I2C_NUM_0 = 0, I2C_CLK_SRC_DEFAULT = 1, I2C_ADDR_BIT_LEN_7 = 7;
+struct i2c_master_bus_config_t {
+  int i2c_port, sda_io_num, scl_io_num, clk_source, glitch_ignore_cnt;
+  struct { bool enable_internal_pullup; } flags;
+};
+struct i2c_device_config_t {
+  int dev_addr_length, device_address, scl_speed_hz, scl_wait_us;
+};
+using i2c_master_bus_handle_t = int *;
+using i2c_master_dev_handle_t = int *;
+int gpio_get_level(gpio_num_t);
+esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *, i2c_master_bus_handle_t *);
+esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t, const i2c_device_config_t *, i2c_master_dev_handle_t *);
+esp_err_t i2c_master_transmit(i2c_master_dev_handle_t, const uint8_t *, size_t, int);
+esp_err_t i2c_master_receive(i2c_master_dev_handle_t, uint8_t *, size_t, int);
+esp_err_t i2c_master_probe(i2c_master_bus_handle_t, uint16_t, int);
+esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t);
+constexpr int ESP_LOG_NONE = 0;
+inline void esp_log_level_set(const char *tag, int level) {
+  assert(std::strcmp(tag, "i2c.master") == 0 && level == ESP_LOG_NONE);
 }
-struct SerialDouble {
-  void println(const char *) {}
-  template <typename... Args> void printf(const char *, Args...) {}
-} Serial;
-struct WireDouble {
-  unsigned timeout = 0, probeCalls = 0;
-  uint8_t address = 0, probeCode = 0;
-  uint32_t probeDuration = 20;
-  bool flipPinsOnProbe = false;
-  void setTimeOut(unsigned ms) { timeout = ms; }
-  void beginTransmission(uint8_t value) { address = value; }
-  uint8_t endTransmission(bool stop) {
-    assert(stop && timeout == 50 && address == AHTXX_ADDRESS_X38);
-    ++probeCalls;
-    fakeNow += probeDuration;
-    if (flipPinsOnProbe) { sdaHigh = !sdaHigh; sclHigh = !sclHigh; }
-    return probeCode;
-  }
-} Wire;
-struct AhtDouble {
-  bool beginReady = true;
-  uint8_t status = 0, nextReadStatus = 0;
-  uint32_t beginDuration = 140, readDuration = 80;
-  unsigned beginCalls = 0, temperatureCalls = 0, humidityCalls = 0;
-  float nextTemperature = 24.5f, nextHumidity = 61.0f;
-  bool begin(int sda, int scl, unsigned speed, unsigned stretch) {
-    assert(sda == I2C_SDA && scl == I2C_SCL && speed == 100000 && stretch == 50000);
-    ++beginCalls;
-    fakeNow += beginDuration;
-    // Match pinned AHTxx: begin/softReset do not update the prior read status.
-    return beginReady;
-  }
-  float readTemperature() {
-    ++temperatureCalls;
-    fakeNow += readDuration;
-    status = nextReadStatus;
-    return nextTemperature;
-  }
-  float readHumidity(bool forceRead) {
-    assert(!forceRead && temperatureCalls == humidityCalls + 1);
-    ++humidityCalls;
-    return nextHumidity;
-  }
-  uint8_t getStatus() { return status; }
-} aht20;
-bool sensorReady = false, sensorOk = false, haveSample = false;
-float temperature = NAN, humidity = NAN;
-uint32_t lastSensor = 0, lastSample = 0;
-aqua::SensorDiagnostics sensorDiagnostics;
-int lastInitProbeCode = -1;
-bool firstErrorSdaHigh = false, firstErrorSclHigh = false;
-bool lastErrorSdaHigh = false, lastErrorSclHigh = false;
+int64_t esp_timer_get_time();
+using TickType_t = uint32_t;
+constexpr uint32_t configTICK_RATE_HZ = 1000;
+void vTaskDelay(TickType_t ticks);
+using portMUX_TYPE = bool;
+#define portMUX_INITIALIZER_UNLOCKED false
+inline void portENTER_CRITICAL(bool *locked) { assert(!*locked); *locked = true; }
+inline void portEXIT_CRITICAL(bool *locked) { assert(*locked); *locked = false; }
 '''
 
 CHECKS = r'''
-void reset() {
-  fakeNow = 0; sdaHigh = sclHigh = 1;
-  Wire = {}; aht20 = {}; sensorDiagnostics = {};
-  sensorReady = sensorOk = haveSample = false;
-  temperature = humidity = NAN; lastSensor = lastSample = 0;
-  lastInitProbeCode = -1;
-  firstErrorSdaHigh = firstErrorSclHigh = lastErrorSdaHigh = lastErrorSclHigh = false;
+#include "platform.h"
+#include "local_sampling.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <initializer_list>
+#include <map>
+#include <string>
+#include <vector>
+
+using aqua::sampling::Pins;
+using aqua::sampling::SensorSnapshot;
+
+struct Call {
+  char kind;
+  std::vector<uint8_t> bytes;
+  int result = ESP_OK;
+  uint64_t duration = 1000;
+  int sda = 1, scl = 1;
+};
+struct Observed {
+  char kind;
+  uint64_t started;
+};
+struct Scenario {
+  uint64_t now = 0;
+  std::vector<Call> calls;
+  std::map<uint64_t, uint64_t> wakeAt;
+  std::vector<Observed> observed;
+  std::vector<SensorSnapshot> snapshots;
+  std::vector<SensorSnapshot> beforeTriggers;
+  unsigned index = 0, stopAfter = 1;
+  int sda = 1, scl = 1, bus = 0, device = 0, sclPin = 3;
+} fake;
+
+void add(char kind, std::initializer_list<uint8_t> bytes = {}, int result = ESP_OK,
+         uint64_t duration = 1000, int sda = 1, int scl = 1) {
+  fake.calls.push_back({kind, bytes, result, duration, sda, scl});
 }
-void at(uint32_t now) { fakeNow = now; updateSensor(now); }
+const Call &take(char kind) {
+  assert(fake.index < fake.calls.size());
+  fake.observed.push_back({kind, fake.now});
+  const auto &call = fake.calls[fake.index++];
+  assert(call.kind == kind);
+  fake.now += call.duration;
+  fake.sda = call.sda;
+  fake.scl = call.scl;
+  return call;
+}
+void coldStart() { add('O'); add('A'); }
+void init() {
+  add('W', {0xba});
+  add('W', {0xbe, 0x08, 0x00});
+  add('W', {0x71});
+  add('R', {0x18});
+}
+void reading(uint8_t status = 0x18, uint32_t rawT = 0x60000, uint32_t rawH = 0xa0000,
+             bool badCrc = false, uint64_t readDuration = 1000) {
+  std::vector<uint8_t> bytes{
+    status, uint8_t(rawH >> 12), uint8_t(rawH >> 4),
+    uint8_t((rawH << 4) | (rawT >> 16)), uint8_t(rawT >> 8), uint8_t(rawT),
+  };
+  uint8_t crc = 0xff;
+  for (uint8_t byte : bytes) {
+    crc ^= byte;
+    for (int bit = 0; bit < 8; ++bit) {
+      const bool topBit = crc >= 128;
+      crc *= 2;
+      if (topBit) crc ^= 0x31;
+    }
+  }
+  bytes.push_back(crc ^ badCrc);
+  add('W', {0xac, 0x33, 0x00});
+  fake.calls.push_back({'R', bytes, ESP_OK, readDuration, 1, badCrc ? 0 : 1});
+}
+void badInit() {
+  add('W', {0xba}, ESP_FAIL, 1000, 0, 1);
+  add('X', {}, ESP_OK, 1000, 1, 0);
+}
+
+int64_t esp_timer_get_time() { return fake.now; }
+void vTaskDelay(TickType_t ticks) {
+  assert(ticks > 0);
+  fake.now += uint64_t(ticks) * 1000;
+  auto scripted = fake.wakeAt.find(fake.now);
+  if (scripted != fake.wakeAt.end()) {
+    assert(scripted->second >= fake.now);
+    fake.now = scripted->second;
+  }
+}
+int gpio_get_level(gpio_num_t pin) {
+  assert(pin == 1 || pin == fake.sclPin);
+  return pin == 1 ? fake.sda : fake.scl;
+}
+esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *c, i2c_master_bus_handle_t *bus) {
+  assert(c->i2c_port == I2C_NUM_0 && c->sda_io_num == 1 && c->scl_io_num == fake.sclPin);
+  assert(c->clk_source == I2C_CLK_SRC_DEFAULT && c->flags.enable_internal_pullup);
+  *bus = &fake.bus;
+  return take('O').result;
+}
+esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_device_config_t *c,
+                                    i2c_master_dev_handle_t *device) {
+  assert(bus == &fake.bus && c->dev_addr_length == I2C_ADDR_BIT_LEN_7);
+  assert(c->device_address == 0x38 && c->scl_speed_hz == 100000 && c->scl_wait_us == 1000);
+  *device = &fake.device;
+  return take('A').result;
+}
+esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t *data, size_t n, int timeout) {
+  assert(device == &fake.device && timeout == 10);
+  if (data[0] == 0xac) fake.beforeTriggers.push_back(aqua::sampling::snapshot());
+  const auto &call = take('W');
+  assert(call.bytes.size() == n && std::equal(call.bytes.begin(), call.bytes.end(), data));
+  return call.result;
+}
+esp_err_t i2c_master_receive(i2c_master_dev_handle_t device, uint8_t *data, size_t n, int timeout) {
+  assert(device == &fake.device && timeout == 10);
+  const auto &call = take('R');
+  if (call.result == ESP_OK) {
+    assert(call.bytes.size() == n);
+    std::copy(call.bytes.begin(), call.bytes.end(), data);
+  }
+  return call.result;
+}
+esp_err_t i2c_master_probe(i2c_master_bus_handle_t bus, uint16_t addr, int timeout) {
+  assert(bus == &fake.bus && addr == 0x38 && timeout == 10);
+  // Pinned IDF C3 probe can crash in its ISR after a failed receive. No
+  // diagnostic outcome may call it, including an init failure after a read.
+  assert(false && "unsafe diagnostic I2C probe");
+  return ESP_FAIL;
+}
+esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t bus) {
+  assert(bus == &fake.bus);
+  return take('X').result;
+}
+
+struct Stop {};
+void onSlot(const SensorSnapshot &sample) {
+  const auto latest = aqua::sampling::snapshot();
+  assert(latest.slotId == sample.slotId && latest.completedUs == sample.completedUs);
+  assert(latest.okay == sample.okay);
+  assert(sample.slotId == sample.validSlots + sample.failedSlots + sample.missedSlots);
+  fake.snapshots.push_back(sample);
+  if (fake.snapshots.size() == fake.stopAfter) throw Stop();
+}
+void run(unsigned slots = 1) {
+  fake.stopAfter = slots;
+  Pins pins{1, fake.sclPin, onSlot};
+  try { aqua::sampling::worker(&pins); }
+  catch (const Stop &) {}
+  assert(fake.index == fake.calls.size());
+  assert(fake.snapshots.size() == slots);
+}
+
+void checkGood(const SensorSnapshot &sample, uint64_t id, uint64_t completion) {
+  assert(sample.okay && sample.ready && sample.sampled);
+  assert(sample.slotId == id && sample.completedUs == completion);
+  assert(sample.sampleAt == uint32_t(completion / 1000));
+  assert(sample.temperature == 25.0f && sample.humidity == 62.5f);
+}
 
 int main() {
-  // Initial failure must not reuse a stale CRC status as its cause. Capture
-  // lines before the diagnostic probe changes the physical bus state.
-  reset();
-  aht20.status = 4; aht20.beginReady = false;
-  sdaHigh = 0; sclHigh = 1; Wire.probeCode = 2; Wire.flipPinsOnProbe = true;
-  assert(!startSensor());
-  assert(sensorDiagnostics.lastStatus == 253);
-  assert(std::strcmp(aqua::sensorStatusText(sensorDiagnostics.lastStatus), "init_failed") == 0);
-  assert(sensorDiagnostics.initFailures == 1 && Wire.probeCalls == 1 && lastInitProbeCode == 2);
-  assert(!firstErrorSdaHigh && firstErrorSclHigh && !lastErrorSdaHigh && lastErrorSclHigh);
-  assert(sdaHigh == 1 && sclHigh == 0); // Probe ran after the captured snapshot.
-  aht20.beginReady = true;
-  at(5000);
-  assert(sensorReady && !sensorOk && !haveSample && aht20.temperatureCalls == 0);
-  assert(sensorDiagnostics.lastStatus == 0 && sensorDiagnostics.consecutiveFailures == 1);
-  assert(lastInitProbeCode == -1 && Wire.probeCalls == 1);
-  at(9999);
-  assert(aht20.temperatureCalls == 0);
-  at(10000);
-  assert(sensorOk && haveSample && temperature == 24.5f && humidity == 61.0f);
-  assert(lastSample == 10080 && sensorDiagnostics.lastReadMs == 80);
-  assert(sensorDiagnostics.consecutiveFailures == 0 && sensorDiagnostics.firstErrorStatus == 253);
-  at(10081); at(14999);
-  assert(aht20.temperatureCalls == 1 && aht20.humidityCalls == 1);
-  at(15000);
-  assert(aht20.temperatureCalls == 2 && sensorDiagnostics.readAttempts == 2);
+  assert(aqua::sampling::snapshot().slotId == 0 && !aqua::sampling::snapshot().sampled);
+  coldStart(); init(); reading(); reading();
+  run(2);
+  // Install, power up, reset, calibrate, read status, then trigger one paired conversion.
+  const uint64_t timings[] = {0, 1000, 102000, 133000, 144000, 145000, 156000, 238000,
+                             5000000, 5082000};
+  assert(fake.observed.size() == 10);
+  for (unsigned i = 0; i < 10; ++i) assert(fake.observed[i].started == timings[i]);
+  checkGood(fake.snapshots[0], 1, 239000);
+  checkGood(fake.snapshots[1], 2, 5083000);
 
-  // A read failure must remain the first cause when subsequent init failures
-  // are observed. No premature retry/read is allowed between 5-second ticks.
-  reset();
-  sensorReady = startSensor();
-  aht20.nextReadStatus = 4; sdaHigh = 1; sclHigh = 0;
-  at(5000);
-  assert(!sensorOk && !sensorReady && std::isnan(temperature) && std::isnan(humidity));
-  assert(sensorDiagnostics.firstErrorStatus == 4 && sensorDiagnostics.firstErrorAt == 5080);
-  assert(firstErrorSdaHigh && !firstErrorSclHigh);
-  assert(Wire.probeCalls == 0);
-  at(9999);
-  assert(aht20.beginCalls == 1 && aht20.temperatureCalls == 1);
-  aht20.beginReady = false; sdaHigh = 0; sclHigh = 1; Wire.probeCode = 2;
-  at(10000);
-  assert(sensorDiagnostics.lastErrorStatus == 253 && sensorDiagnostics.firstErrorStatus == 4);
-  assert(sensorDiagnostics.firstErrorAt == 5080 && sensorDiagnostics.lastErrorAt == 10160);
-  assert(firstErrorSdaHigh && !firstErrorSclHigh && !lastErrorSdaHigh && lastErrorSclHigh);
-  assert(std::strcmp(sensorDiagnostics.firstErrorPhase, "read") == 0);
-  assert(std::strcmp(sensorDiagnostics.lastErrorPhase, "init") == 0);
-  assert(Wire.probeCalls == 1 && aht20.temperatureCalls == 1);
-  aht20.beginReady = true; aht20.nextReadStatus = 0;
-  at(15000);
-  assert(sensorReady && !sensorOk && aht20.temperatureCalls == 1);
-  assert(sensorDiagnostics.consecutiveFailures == 2);
-  at(20000);
-  assert(sensorOk && sensorDiagnostics.consecutiveFailures == 0 && lastSample == 20080);
-  assert(sensorDiagnostics.firstErrorStatus == 4 && sensorDiagnostics.lastErrorStatus == 253);
-  assert(firstErrorSdaHigh && !firstErrorSclHigh && !lastErrorSdaHigh && lastErrorSclHigh);
+  // Bus release flips line levels; diagnostics retain the original failure.
+  fake = {};
+  coldStart(); badInit(); badInit(); init(); reading();
+  run(2);
+  const auto failedInit = fake.snapshots[0];
+  assert(!failedInit.ready && !failedInit.okay && !failedInit.sampled);
+  assert(failedInit.failedSlots == 1 && failedInit.diagnostics.initFailures == 2);
+  assert(failedInit.diagnostics.readAttempts == 0 && failedInit.probe == -1);
+  assert(failedInit.diagnostics.lastStatus == 253 && failedInit.diagnostics.lastInitMs == 1);
+  assert(std::string(failedInit.diagnostics.firstErrorPhase) == "init");
+  assert(!failedInit.firstSdaHigh && failedInit.firstSclHigh);
+  assert(!failedInit.lastSdaHigh && failedInit.lastSclHigh);
+  assert(failedInit.sdaHigh && !failedInit.sclHigh);
+  checkGood(fake.snapshots[1], 2, 5137000);
+  assert(fake.snapshots[1].probe == -1 && fake.snapshots[1].diagnostics.consecutiveFailures == 0);
 
-  // Library "ok" is insufficient: reject nonfinite, sentinel and physical
-  // out-of-range values. Failure must be reported as invalid_sample.
-  const float invalid[][2] = {
-    {NAN, 50}, {25, NAN}, {std::numeric_limits<float>::infinity(), 50},
-    {25, -1}, {25, 101}, {-41, 50}, {86, 50}, {255, 50}, {25, 255}
-  };
-  for (const auto &sample : invalid) {
-    reset(); sensorReady = true;
-    aht20.nextTemperature = sample[0]; aht20.nextHumidity = sample[1];
-    at(5000);
-    assert(!sensorOk && !sensorReady && !haveSample);
-    assert(std::isnan(temperature) && std::isnan(humidity));
-    assert(sensorDiagnostics.lastStatus == 254 && sensorDiagnostics.readFailures == 1);
-    assert(aht20.temperatureCalls == 1 && aht20.humidityCalls == 1 && Wire.probeCalls == 0);
+  // A subsequent init failure uses its own status and preserves the first CRC error and line pair.
+  fake = {};
+  coldStart(); init(); reading(0x18, 0x60000, 0xa0000, true); add('X'); badInit();
+  init(); reading();
+  run(2);
+  const auto failedRead = fake.snapshots[0];
+  assert(!failedRead.okay && !failedRead.ready && !failedRead.sampled);
+  assert(std::isnan(failedRead.temperature) && std::isnan(failedRead.humidity));
+  assert(failedRead.diagnostics.firstErrorStatus == 4 && failedRead.diagnostics.lastErrorStatus == 253);
+  assert(failedRead.diagnostics.firstErrorAt == 239 && failedRead.diagnostics.lastErrorAt == 241);
+  assert(std::string(failedRead.diagnostics.firstErrorPhase) == "read");
+  assert(std::string(failedRead.diagnostics.lastErrorPhase) == "init");
+  assert(failedRead.firstSdaHigh && !failedRead.firstSclHigh);
+  assert(!failedRead.lastSdaHigh && failedRead.lastSclHigh);
+  assert(fake.snapshots[1].diagnostics.firstErrorStatus == 4 && fake.snapshots[1].diagnostics.lastErrorStatus == 253);
+
+  // Reproduce the crash sequence: failed receive, bus release, failed reset,
+  // then recovery on the next slot. Never replace the failed transaction with
+  // a diagnostic probe; the original read failure must remain visible.
+  fake = {};
+  coldStart(); init();
+  add('W', {0xac, 0x33, 0x00});
+  add('R', {}, ESP_FAIL, 1000, 0, 1); add('X'); badInit();
+  init(); reading();
+  run(2);
+  assert(!fake.snapshots[0].okay && fake.snapshots[0].probe == -1);
+  assert(fake.snapshots[0].diagnostics.firstErrorStatus == 3);
+  assert(fake.snapshots[0].diagnostics.lastErrorStatus == 253);
+  assert(!fake.snapshots[0].firstSdaHigh && fake.snapshots[0].firstSclHigh);
+  checkGood(fake.snapshots[1], 2, 5137000);
+
+  // One retry is allowed and successful retry yields one valid slot, even after a bad reading.
+  fake = {};
+  coldStart(); init(); reading(0x98); add('X'); init(); reading();
+  run();
+  checkGood(fake.snapshots[0], 1, 377000);
+  assert(fake.snapshots[0].validSlots == 1 && fake.snapshots[0].failedSlots == 0);
+  assert(fake.snapshots[0].diagnostics.firstErrorStatus == 1 && fake.snapshots[0].diagnostics.readFailures == 1);
+  assert(fake.snapshots[0].diagnostics.consecutiveFailures == 0);
+
+  // Reject CRC-valid but physically invalid values and readings without calibration.
+  fake = {};
+  coldStart(); init(); reading(0x18, 0x04000); add('X'); init(); reading(0x10); add('X');
+  run();
+  const auto invalid = fake.snapshots[0];
+  assert(!invalid.okay && invalid.failedSlots == 1 && invalid.diagnostics.readFailures == 2);
+  assert(invalid.diagnostics.firstErrorStatus == 254 && invalid.diagnostics.lastErrorStatus == 3);
+  assert(std::string(aqua::sensorStatusText(invalid.diagnostics.firstErrorStatus)) == "invalid_sample");
+
+  // Retry admission includes release time. Exact equality excludes the retry.
+  for (const uint64_t slack : {0ULL, 1ULL}) {
+    fake = {};
+    fake.wakeAt[5000000] = 8450000 - slack;
+    coldStart(); init(); reading();
+    add('W', {0xac, 0x33, 0x00}, ESP_FAIL, 60000); add('X', {}, ESP_OK, 40000);
+    if (slack) { init(); reading(); }
+    run(2);
+    assert(fake.snapshots[1].okay == (slack == 1));
+    assert(fake.snapshots[1].slotId == 2);
+    assert(fake.snapshots[1].diagnostics.firstErrorStatus == 2);
+    assert(fake.snapshots[1].failedSlots == (slack ? 0 : 1));
   }
-  const float boundaries[][2] = {{-40, 0}, {85, 100}};
-  for (const auto &sample : boundaries) {
-    reset(); sensorReady = true;
-    aht20.nextTemperature = sample[0]; aht20.nextHumidity = sample[1];
-    at(5000);
-    assert(sensorOk && haveSample && !sensorDiagnostics.haveError);
-  }
 
-  // Interval arithmetic must survive millis wrapping between samples.
-  reset(); sensorReady = true; lastSensor = UINT32_MAX - 2000;
-  at(2998); assert(aht20.temperatureCalls == 0);
-  at(2999); assert(aht20.temperatureCalls == 1 && sensorOk);
-  std::puts("PASS production sensor path: stale init status, bounded probe, pin snapshots, retry cadence, cached humidity, invalid samples, completion timestamps and millis wrap");
+  // No catch-up measurements. Observe accounted misses while the next read is in progress.
+  fake = {};
+  fake.wakeAt[5000000] = 16000000;
+  coldStart(); init(); reading(); reading(); reading();
+  run(3);
+  checkGood(fake.snapshots[1], 4, 16083000);
+  checkGood(fake.snapshots[2], 5, 20083000);
+  const auto missed = fake.beforeTriggers[1];
+  assert(missed.slotId == 3 && missed.validSlots == 1 && missed.missedSlots == 2);
+  assert(!missed.okay && missed.sampled && missed.sampleAt == fake.snapshots[0].sampleAt);
+  assert(std::isnan(missed.temperature) && std::isnan(missed.humidity));
+  assert(missed.diagnostics.readAttempts == 1);
+
+  // A late dispatch in the current slot with no first-attempt budget is also a miss.
+  fake = {};
+  fake.wakeAt[5000000] = 8550000;
+  coldStart(); init(); reading(); reading();
+  run(2);
+  checkGood(fake.snapshots[1], 3, 10083000);
+  assert(fake.snapshots[1].missedSlots == 1);
+
+  // Drop a completion past the attempt deadline, then resume on the original grid.
+  fake = {};
+  coldStart(); init(); reading(0x18, 0x60000, 0xa0000, false, 3748000); add('X');
+  init(); reading();
+  run(2);
+  assert(!fake.snapshots[0].okay && fake.snapshots[0].failedSlots == 1);
+  assert(fake.snapshots[0].diagnostics.lastStatus == 3);
+  checkGood(fake.snapshots[1], 2, 5137000);
+
+  // Sample age retains the compatibility millis representation through rollover.
+  fake = {};
+  fake.now = uint64_t(UINT32_MAX - 300) * 1000;
+  const auto origin = fake.now;
+  coldStart(); init(); reading(); reading();
+  run(2);
+  checkGood(fake.snapshots[0], 1, origin + 239000);
+  checkGood(fake.snapshots[1], 2, origin + 5083000);
+  assert(fake.snapshots[1].sampleAt - fake.snapshots[0].sampleAt == 4844);
+  // Both board pinouts sustain a full ten-minute window without other services.
+  for (const int scl : {0, 3}) {
+    fake = {};
+    fake.sclPin = scl;
+    coldStart(); init();
+    for (unsigned i = 0; i < 120; ++i) reading();
+    run(120);
+    checkGood(fake.snapshots[0], 1, 239000);
+    for (unsigned i = 1; i < 120; ++i) {
+      checkGood(fake.snapshots[i], i + 1, uint64_t(i) * 5000000 + 83000);
+    }
+    assert(fake.snapshots.back().validSlots == 120 && fake.snapshots.back().failedSlots == 0);
+    assert(fake.snapshots.back().missedSlots == 0 && fake.snapshots.back().diagnostics.initAttempts == 1);
+  }
+  fake = {};
+  coldStart();
+  for (unsigned i = 0; i < 120; ++i) {
+    badInit();
+    badInit();
+  }
+  run(120);
+  const auto unavailable = fake.snapshots.back();
+  assert(unavailable.completedUs == 119 * 5000000ULL + 4000);
+  assert(unavailable.failedSlots == 120 && unavailable.validSlots == 0 && unavailable.missedSlots == 0);
+  assert(unavailable.diagnostics.initFailures == 240 && !unavailable.sampled);
+  std::puts("PASS production sensor worker: AHT20 timing and CRC pair, fixed grid, release and retry deadlines, missed and failed slots, retained diagnostics, millis wrap");
 }
 '''
 
 with tempfile.TemporaryDirectory(prefix="aqualight-sensor-path-") as directory:
     temp = Path(directory)
+    (temp / "platform.h").write_text(PLATFORM)
+    for name in ("driver/gpio.h", "driver/i2c_master.h", "esp_log.h", "esp_timer.h",
+                 "freertos/FreeRTOS.h", "freertos/task.h"):
+        stub = temp / name
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text('#include "platform.h"\n')
     cpp, binary = temp / "check.cpp", temp / "check"
-    cpp.write_text(STUBS + production + CHECKS)
+    cpp.write_text(CHECKS)
     subprocess.run([
         os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
-        "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-I", str(ROOT / "src"),
-        str(cpp), "-o", str(binary),
+        "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+        "-I", str(ROOT / "src"), "-I", str(temp),
+        str(ROOT / "src/local_sampling.cpp"), str(cpp), "-o", str(binary),
     ], check=True)
     subprocess.run([str(binary)], check=True)

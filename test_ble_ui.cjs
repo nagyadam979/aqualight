@@ -111,6 +111,17 @@ function fixture(info = {}) {
 }
 
 async function protocolTests() {
+  for (const channels of [1, 2]) {
+    const {owner, transport} = fixture({channels});
+    await assert.rejects(transport.connect(channels === 1 ? 2 : 1), /Másik vezérlőt/);
+    assert.equal(transport.connected, false);
+    assert.equal(owner.requests.length, 0);
+    assert.equal(owner.frames.length, 0);
+    await assert.rejects(transport.request('/api/time', {epoch: '1793100000'}), /Előbb csatlakozz/);
+    await transport.connect(channels);
+    assert.equal(transport.info.channels, channels);
+    transport.disconnect();
+  }
   for (const maxFrame of [20, 180, undefined]) {
     const {owner, transport} = fixture({maxFrame});
     await transport.connect();
@@ -128,6 +139,9 @@ async function protocolTests() {
     await Promise.all(requests);
     assert.deepEqual(owner.requests.map(request => request.id), [1, 2, 3]);
     assert.equal(owner.writesInFlight, 0);
+    await transport.request('/api/maintenance/ap', {});
+    assert.equal(owner.requests.at(-1).request.path, '/api/maintenance/ap');
+    assert.equal(owner.requests.at(-1).request.method, 'POST');
     const count = owner.frames.length;
     await assert.rejects(transport.request('/api/wifi', {password: 'never-sent'}), /nem érhető el/);
     await assert.rejects(transport.request('/api/program', {warmPoints: 'x'.repeat(3000)}), /túl hosszú/);
@@ -218,7 +232,18 @@ async function exportTests() {
     assert.match(page, /id="graph"/); assert.match(page, /id="saveProgram"/); assert.match(page, /id="bleConnect"/);
     assert.match(page, /name="viewport"/); assert.match(page, /manifest\.webmanifest/);
     assert.doesNotMatch(page, /(?:passkey|pin)\s*[:=]\s*['"]?\d{6}/i);
+    const stripPage = fs.readFileSync(path.join(directory, 'led-strip.html'), 'utf8');
+    assert.match(page, /data-channels="2"/); assert.match(stripPage, /data-channels="1"/);
+    assert.match(page, /href=".\/led-strip.html"/); assert.match(stripPage, /href=".\/index.html"/);
+    assert.match(stripPage, /window\.AQUA_BLE_MODE = true/);
+    assert.doesNotMatch(stripPage, /#localAccessSection\s*[,\{]/);
+    assert.match(stripPage, /id="maintenanceApName"/);
+    assert.match(stripPage, /<title>AquaLight · led-szallag<\/title>/);
+    assert.doesNotMatch(stripPage, /(?:passkey|pin)\s*[:=]\s*['"]?\d{6}/i);
     const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.webmanifest'), 'utf8'));
+    const stripManifest = JSON.parse(fs.readFileSync(path.join(directory, 'led-strip.webmanifest'), 'utf8'));
+    assert.equal(stripManifest.start_url, './led-strip.html'); assert.match(stripManifest.name, /led-szallag/);
+    assert.match(stripPage, /href=".\/led-strip.webmanifest"/);
     assert.equal(manifest.start_url, './'); assert.equal(manifest.display, 'standalone');
     const worker = fs.readFileSync(path.join(directory, 'sw.js'), 'utf8'), handlers = {}, added = [], matched = [];
     const self = {location: {origin: 'https://aqualight.test'}, registration: {scope: 'https://aqualight.test/pilot/'},
@@ -227,10 +252,11 @@ async function exportTests() {
     vm.runInNewContext(worker, {self, URL, caches: {open: async () => cache, keys: async () => [], delete: async () => {}}, fetch: async () => ({network: true})});
     let pending;
     handlers.install({waitUntil: promise => pending = promise}); await pending;
-    assert.ok(added.includes('./index.html') && added.includes('./ble_transport.js'));
+    assert.ok(added.includes('./index.html') && added.includes('./ble_transport.js') && added.includes('./led-strip.html'));
     assert.ok(added.every(asset => !asset.includes('/api/') && !asset.includes('state')));
     for (const [url, method, allowed] of [
       ['https://aqualight.test/pilot/index.html', 'GET', true],
+      ['https://aqualight.test/pilot/led-strip.html', 'GET', true],
       ['https://aqualight.test/api/state', 'GET', false],
       ['https://aqualight.test/pilot/index.html?pin=123456', 'GET', false],
       ['https://other.test/pilot/index.html', 'GET', false],
@@ -240,7 +266,7 @@ async function exportTests() {
       handlers.fetch({request: {url, method}, respondWith: promise => { intercepted = true; pending = promise; }});
       assert.equal(intercepted, allowed); if (intercepted) await pending;
     }
-    assert.deepEqual(matched, ['https://aqualight.test/pilot/index.html']);
+    assert.deepEqual(matched, ['https://aqualight.test/pilot/index.html', 'https://aqualight.test/pilot/led-strip.html']);
     console.log('PASS BLE static export: existing Hungarian editor, PWA assets, offline UI allowlist; no hardware-state/PIN cache');
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 }

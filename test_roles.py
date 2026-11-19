@@ -2,7 +2,7 @@
 """Run production mutation admission/persistence and board-role policy checks.
 
 Compiles both channel/role variants with real HTTP, scheduling and policy helpers;
-NVS, clock, output notifications and Wi-Fi are controlled doubles.
+NVS, clock and Wi-Fi are controlled doubles.
 """
 from pathlib import Path
 import os
@@ -20,31 +20,36 @@ mutations = source[source.index("struct MutationResult"):source.index("\nString 
 # These integration invariants complement the executable helper checks: the
 # embedded scheduler is not modeled by the host doubles. In particular a slow
 # network request must never execute the sensor or lighting task synchronously.
-control_worker = source[source.index("void controlWorker("):source.index("\nString meshJson(")]
-sensor_worker = source[source.index("void sensorWorker("):source.index("\nvoid controlWorker(")]
+clock_source = source[source.index("void setClockSource("):source.index("\nbool readClock(")]
+snapshot = source[source.index("aqua::pwm::Snapshot pwmSnapshot("):source.index("\nbool writeOutputLevel(")]
+control_worker = source[source.index("void controlWorker("):source.index("\nvoid appendCurve(")]
 setup = source[source.index("void setup()"):source.index("\nvoid loop()")]
 main_loop = source[source.index("void loop()") :]
 network = source[source.index("void updateNetwork("):source.index("\nvoid initializeClock(")]
 network_start = source[source.index("void startNetwork()"):source.index("\nvoid updateNetwork(")]
 ap_start = source[source.index("bool setAccessPoint(bool enabled) {"):source.index("\nvoid updateRadioPolicy(")]
-diagnostics = source[source.index("String diagnosticsJson()"):source.index("\nvoid publishSensor(")]
-assert "applyOutput();" in control_worker and "ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100))" in control_worker
-for forbidden in ("server.", "WiFi.", "Wire.", "aht20.", "updateSensor(", "startSensor(", "ledota::", "boardlink::"):
+diagnostics = source[source.index("String diagnosticsJson()"):source.index("\nString meshJson(")]
+assert "aqua::pwm::runWorker(LED_CHANNELS, pwmSnapshot, writeOutputLevel, completeOutputCycle, stopPwm)" in control_worker
+for forbidden in ("server.", "WiFi.", "Wire.", "ledota::", "boardlink::"):
     assert forbidden not in control_worker, f"Control worker must not run {forbidden}"
-assert "startSensor();" in sensor_worker and "updateSensor(millis());" in sensor_worker and "publishSensor();" in sensor_worker
-for forbidden in ("updateSensor(", "startSensor(", "applyOutput(", "pollWifiRecovery("):
+for forbidden in ("sampling::worker(", "runWorker(", "pollWifiRecovery("):
     assert forbidden not in main_loop, f"Main network loop must not run {forbidden}"
 for forbidden in ("Wire.", "aht20.", "gpio_get_level("):
     assert forbidden not in diagnostics, "HTTP diagnostics must read the published sensor snapshot"
-assert setup.index("xTaskCreate(controlWorker") < setup.index("startNetwork();")
-assert setup.index("xTaskCreate(sensorWorker") < setup.index("startNetwork();")
-assert re.search(r"xTaskCreate\(controlWorker,[^\n]*,\s*2,\s*&controlTaskHandle", setup)
-assert re.search(r"xTaskCreate\(sensorWorker,[^\n]*,\s*1,\s*&sensorTaskHandle", setup)
+for worker in ("xTaskCreate(controlWorker", "xTaskCreate(aqua::sampling::worker"):
+    assert setup.index("pwmOk = startPwm();") < setup.index(worker)
+    for background in ("while (!Serial", "loadSettings();", "aqua::history::mount()", "startNetwork();"):
+        assert setup.index(worker) < setup.index(background)
+assert re.search(r"xTaskCreate\(controlWorker,[^\n]*,\s*3,\s*&controlTaskHandle", setup)
+assert re.search(r"xTaskCreate\(aqua::sampling::worker,[^\n]*,\s*2,\s*&sensorTaskHandle", setup)
 assert re.search(r"void updateNetwork\([^)]*\)\s*\{\s*if\s*\(!MASTER\)\s*return;", network)
 assert re.search(r"if\s*\(MASTER\s*&&\s*wifi\.ssid\[0\]\)\s*startStaAttempt", network_start)
 assert "WiFi.mode(WIFI_STA)" in network_start and "WiFi.setSleep(false)" in network_start
 assert "WiFi.softAP(" not in network_start and "if (MASTER) return !enabled;" in ap_start
-assert "ledota::begin(MASTER)" in setup
+assert "ledota::begin(MASTER && !LED_BLE_ENABLED)" in setup
+radio_policy = source[source.index("void updateRadioPolicy("):source.index("\nvoid acceptPeerSnapshot(")]
+assert "accessPointPolicy.maintenanceActive(now) ? 0" in radio_policy
+assert "if (next && !ledota::busy() && esp_wifi_set_channel" in radio_policy
 master_block_start = setup.index("{", re.search(r"if\s*\(MASTER\)", setup).start())
 depth = 0
 for end in range(master_block_start, len(setup)):
@@ -67,6 +72,7 @@ STUBS = r'''
 #include <type_traits>
 #include <sys/time.h>
 #include "schedule.h"
+#include "local_pwm.h"
 #include "http_request.h"
 #include "board_policy.h"
 #include "mesh_protocol.h"
@@ -102,8 +108,6 @@ uint32_t lastManualChange = 0, lastSaveAttempt = 0, configRevision = 0;
 int controllerMux = 0, criticalDepth = 0;
 #define portENTER_CRITICAL(mutex) do { assert((mutex) == &controllerMux && criticalDepth == 0); ++criticalDepth; } while (0)
 #define portEXIT_CRITICAL(mutex) do { assert((mutex) == &controllerMux && criticalDepth == 1); --criticalDepth; } while (0)
-unsigned outputRequests = 0;
-void requestOutput() { assert(criticalDepth == 0); ++outputRequests; }
 struct Output { void println(const char *) {} } Serial;
 struct WifiCredentials { uint8_t version = 1; char ssid[33] = {}; char password[64] = {}; } wifi;
 bool wifiPending = false;
@@ -124,7 +128,7 @@ struct Storage {
     std::memcpy(&persistedWifi, data, length); return length;
   }
 } preferences;
-enum class TimeSource { None, Browser };
+enum class TimeSource { None, Browser, Ble };
 std::atomic<TimeSource> timeSource{TimeSource::None};
 unsigned timeWrites = 0;
 int clockResult = 0;
@@ -138,7 +142,8 @@ int fakeSetTime(const timeval *value, void *) {
 constexpr int WL_CONNECTED = 3;
 struct Network { int state = WL_CONNECTED; int status() { return state; } } WiFi;
 bool clockValid = true;
-bool readClock(time_t &epoch, tm &) { epoch = MIN_EPOCH; return clockValid; }
+int localHour = 12;
+bool readClock(time_t &epoch, tm &local) { epoch = MIN_EPOCH; local.tm_hour = localHour; return clockValid; }
 namespace ledota {
 bool occupied = false, accepted = true; unsigned checks = 0;
 bool busy() { return occupied; }
@@ -162,8 +167,8 @@ bool same(const aqua::Settings &a, const aqua::Settings &b) {
 void reset() {
   settings = aqua::defaults(); preferences = {}; pwmOk = preferencesOpen = storageOk = clockValid = true;
   settingsDirty = lastSaveFailed = wifiPending = false;
-  lastManualChange = lastSaveAttempt = configRevision = outputRequests = timeWrites = 0;
-  fakeNow = 12345; criticalDepth = 0; clockResult = 0; assignedEpoch = 0;
+  lastManualChange = lastSaveAttempt = configRevision = timeWrites = 0;
+  fakeNow = 12345; criticalDepth = 0; clockResult = 0; assignedEpoch = 0; localHour = 12;
   stringReserveOkay = true;
   wifi = {}; WiFi = {}; timeSource.store(TimeSource::None);
   ledota::occupied = false; ledota::accepted = true; ledota::checks = 0; maintenance::pending = false;
@@ -174,12 +179,12 @@ std::string wire(const char *path, const std::string &form, const char *marker =
   return std::string("POST ") + path + " HTTP/1.1\r\nHost: local\r\nX-Aqua-Request: " + marker +
     "\r\nContent-Type: " + type + "\r\nContent-Length: " + std::to_string(form.size()) + "\r\n\r\n" + form;
 }
-MutationResult command(const char *path, const std::string &form, const char *marker = "1", const char *type = "application/x-www-form-urlencoded") {
+MutationResult command(const char *path, const std::string &form, const char *marker = "1", const char *type = "application/x-www-form-urlencoded", TimeSource source = TimeSource::Browser) {
   aqua::HttpRequest request;
   const auto bytes = wire(path, form, marker, type);
   request.feed(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size());
   assert(request.complete() && !request.errorStatus());
-  return executeMutation(path, request);
+  return executeMutation(path, request, source);
 }
 void policies() {
   constexpr int64_t epoch = 1795032000;
@@ -202,9 +207,17 @@ void policies() {
   assert(!ap.desired(47000, true, false, 0)); // Gateway alive, router lost still needs AP after grace.
   assert(ap.desired(62000, true, false, 0));
   ap = {}; assert(!ap.desired(0, true, true, 0)); ap.force(0);
+  assert(ap.maintenanceActive(599999));
+  assert(!ap.maintenanceActive(600000));
   assert(ap.desired(599999, true, true, 0));
-  assert(!ap.desired(600000, true, true, 0));
+  assert(ap.desired(600000, true, true, 1)); // OTA/AP client keeps the forced window alive.
+  assert(ap.desired(900000, true, true, 1));
+  assert(!ap.desired(900001, true, true, 0));
   ap = {}; const uint32_t start = UINT32_MAX - 10000;
+  ap.force(start);
+  assert(ap.maintenanceActive(start + 599999));
+  assert(!ap.maintenanceActive(start + 600000));
+  ap = {};
   assert(!ap.desired(start, false, false, 0));
   assert(!ap.desired(start + 14999, false, false, 0));
   assert(ap.desired(start + 15000, false, false, 0));
@@ -229,10 +242,54 @@ void policies() {
   assert(search.next(now + 2299, false, 0, 0) == 0);
   assert(search.next(now + 2300, false, 0, 0) == 1);
 }
+void checkLocalControlInput() {
+  const auto baseline = settings;
+  auto manual = baseline;
+  manual.mode = aqua::Mode::Manual;
+  manual.manualWarm = 77;
+  manual.manualCool = 44;
+  manual.warm.points[1].level = 62;
+  auto loaded = baseline;
+  assert(decodeBootSettings(encodeSettings(manual), loaded));
+  auto expected = manual;
+  if (!LED_BLE_ONLY) expected.mode = aqua::Mode::Off;
+  assert(same(loaded, expected));
+  assert(!decodeBootSettings("corrupt", loaded) && same(loaded, expected));
+  assert(!decodeBootSettings(String(std::string(513, '0').c_str()), loaded) && same(loaded, expected));
+  auto off = manual; off.mode = aqua::Mode::Off;
+  assert(decodeBootSettings(encodeSettings(off), loaded) && same(loaded, off));
+  auto automatic = manual; automatic.mode = aqua::Mode::Auto;
+  assert(decodeBootSettings(encodeSettings(automatic), loaded) && same(loaded, automatic));
+  // Simulate restoring the saved AUTO settings after a reboot without an hour.
+  settings = loaded;
+  clockValid = false;
+  const auto bootInput = pwmSnapshot();
+  const auto bootOutput = aqua::output(bootInput.settings, bootInput.clockValid, bootInput.secondOfDay);
+  assert(!bootInput.clockValid && bootOutput.warm == 0 && bootOutput.cool == 0);
+  clockValid = true;
+  const auto autoInput = pwmSnapshot();
+  assert(same(autoInput.settings, automatic));
+  assert(autoInput.clockValid && autoInput.secondOfDay == 43200u);
+  assert(autoInput.autoPermitted[0] && autoInput.autoPermitted[1]);
+  const auto resumedOutput = aqua::output(autoInput.settings, autoInput.clockValid, autoInput.secondOfDay);
+  assert(resumedOutput.warm > 0 && resumedOutput.cool > 0);
+  localHour = 18;
+  const auto eveningInput = pwmSnapshot();
+  const auto eveningOutput = aqua::output(eveningInput.settings, eveningInput.clockValid, eveningInput.secondOfDay);
+  assert(eveningOutput.warm == 0 && eveningOutput.cool == 0);
+  clockValid = false;
+  const auto unknownClock = pwmSnapshot();
+  assert(!unknownClock.clockValid && unknownClock.secondOfDay == 0);
+  assert(!unknownClock.autoPermitted[0] && !unknownClock.autoPermitted[1]);
+  settings = manual;
+  assert(same(pwmSnapshot().settings, manual));
+  reset();
+}
 int main() {
   static_assert(MASTER == (LED_CHANNELS == 2), "Two-channel terrarium is master, one-channel strip is slave");
   policies();
   reset();
+  checkLocalControlInput();
   const auto initial = settings;
   aqua::HttpRequest incomplete;
   const std::string incompleteWire = "POST /api/mode?mode=auto HTTP/1.1\r\nHost: local\r\nX-Aqua-Request: 1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 1\r\n\r\n";
@@ -247,30 +304,29 @@ int main() {
   assert(command("/api/mode", "mode=auto", "1", "text/plain").status == 415);
   assert(command("/api/mode", "mode=auto&mode=off").status == 400);
   assert(command("/api/unknown", "mode=auto").status == 404);
-  assert(same(initial, settings) && preferences.settingsWrites == 0 && outputRequests == 0);
+  assert(same(initial, settings) && preferences.settingsWrites == 0);
 
   pwmOk = false;
   assert(command("/api/mode", "mode=manual").status == 503 && preferences.settingsWrites == 0);
   settings.mode = aqua::Mode::Manual; preferences.okay = false;
   assert(command("/api/mode", "mode=off").status == 503);
-  assert(settings.mode == aqua::Mode::Off && outputRequests == 1 && !storageOk);
+  assert(settings.mode == aqua::Mode::Off && !storageOk);
 
   reset(); preferences.okay = false;
   assert(command("/api/mode", "mode=auto").status == 503);
-  assert(settings.mode == aqua::Mode::Off && outputRequests == 0);
+  assert(settings.mode == aqua::Mode::Off);
   reset(); assert(command("/api/mode", "mode=auto").status == 200);
   const auto beforeOom = settings;
   const auto persistedBeforeOom = preferences.persisted;
   const auto writesBeforeOom = preferences.settingsWrites;
-  const auto outputBeforeOom = outputRequests;
   stringReserveOkay = false;
   assert(command("/api/mode", "mode=manual").status == 503);
   assert(same(beforeOom, settings) && preferences.persisted == persistedBeforeOom);
-  assert(preferences.settingsWrites == writesBeforeOom && outputRequests == outputBeforeOom && !storageOk);
+  assert(preferences.settingsWrites == writesBeforeOom && !storageOk);
   // OFF remains physically actionable under OOM, but the old durable program
   // must never be replaced with an empty/partial serialization.
   assert(command("/api/mode", "mode=off").status == 503);
-  assert(settings.mode == aqua::Mode::Off && outputRequests == outputBeforeOom + 1);
+  assert(settings.mode == aqua::Mode::Off);
   assert(preferences.persisted == persistedBeforeOom && preferences.settingsWrites == writesBeforeOom);
   reset();
   for (const auto count : {0, 1, 17, 255}) {
@@ -280,7 +336,7 @@ int main() {
   reset(); assert(command("/api/mode", "mode=manual").status == 200);
   aqua::Settings persisted;
   assert(aqua::parseSettings(preferences.persisted.c_str(), persisted) && same(persisted, settings));
-  assert(preferences.settingsWrites == 1 && outputRequests == 1);
+  assert(preferences.settingsWrites == 1);
   assert(command("/api/manual", "warm=27&cool=83").status == 200);
   assert(settings.manualWarm == 27 && settings.manualCool == (LED_CHANNELS == 1 ? 0 : 83));
   assert(settingsDirty && lastManualChange == fakeNow && preferences.settingsWrites == 1);
@@ -295,7 +351,7 @@ int main() {
   assert(same(initial, settings) && preferences.settingsWrites == 0);
   preferences.okay = false;
   assert(command("/api/program", "warmPoints=0,0;720,50&coolPoints=0,2;720,70").status == 503);
-  assert(same(initial, settings) && outputRequests == 0);
+  assert(same(initial, settings));
   reset();
   assert(command("/api/program", "warmPoints=0,0;720,50&coolPoints=0,2;720,70").status == 200);
   assert(settings.warm.points[1].level == 50 && settings.cool.points[1].level == 70);
@@ -304,10 +360,14 @@ int main() {
   reset();
   assert(command("/api/time", "epoch=0").status == 400 && timeWrites == 0);
   clockResult = -1;
-  assert(command("/api/time", "epoch=1795020000").status == 503 && timeSource.load() == TimeSource::None && outputRequests == 0);
+  assert(command("/api/time", "epoch=1795020000").status == 503 && timeSource.load() == TimeSource::None);
   clockResult = 0;
   assert(command("/api/time", "epoch=1795020000").status == 200);
-  assert(assignedEpoch == 1795020000 && timeSource.load() == TimeSource::Browser && outputRequests == 1);
+  assert(assignedEpoch == 1795020000 && timeSource.load() == TimeSource::Browser);
+
+  assert(command("/api/time", "epoch=1795020000", "1", "application/x-www-form-urlencoded", TimeSource::Ble).status == 200);
+  assert(timeSource.load() == TimeSource::Ble);
+  assert(command("/api/time", "epoch=1795020000").status == 200 && timeSource.load() == TimeSource::Browser);
 
   reset();
   auto wifiResult = command("/api/wifi", "ssid=test-network&password=test-only-password");
@@ -321,12 +381,17 @@ int main() {
   } else assert(wifiResult.status == 409 && !wifiPending && preferences.wifiWrites == 0 && wifi.ssid[0] == 0);
 
   reset();
-  const auto maintenanceResult = command("/api/maintenance/ap", "");
+  const auto maintenanceResult = command("/api/maintenance/ap", "", "1", "application/x-www-form-urlencoded", TimeSource::Ble);
   assert(maintenanceResult.status == (MASTER ? 409 : 200));
   assert(accessPointPolicy.desired(fakeNow, true, true, 0) == !MASTER);
   assert(apStarts == (MASTER ? 0u : 1u) && apActive == !MASTER);
   assert(preferences.settingsWrites == 0 && preferences.wifiWrites == 0);
   if (!MASTER) {
+    assert(accessPointPolicy.desired(fakeNow + 599999, true, true, 0));
+    assert(accessPointPolicy.desired(fakeNow + 600000, true, true, 1));
+    assert(!accessPointPolicy.desired(fakeNow + 600001, true, true, 0));
+    assert(command("/api/maintenance/ap", "", "1", "application/x-www-form-urlencoded", TimeSource::Ble).status == 200);
+    assert(apStarts == 2 && accessPointPolicy.desired(fakeNow + 1, true, true, 0));
     reset(); apStartOkay = false;
     assert(command("/api/maintenance/ap", "").status == 503);
     assert(!apActive && configRevision == 0);
@@ -341,19 +406,19 @@ int main() {
     ledota::occupied = false; WiFi.state = 0; assert(command("/api/update/check", "").status == 503);
   }
   assert(criticalDepth == 0);
-  std::printf("PASS roles (%u channels, %s): production mutation admission, NVS atomicity/OFF fallback, manual guard, channel isolation, WiFi/maintenance ownership, AP/channel policy deadlines and rollover\n", LED_CHANNELS, MASTER ? "master" : "slave");
+  std::printf("PASS roles (%u channels, %s): production mutation admission, NVS atomicity/OFF fallback, boot restoration and AUTO gate, manual guard, channel isolation, WiFi/maintenance ownership, AP/channel policy deadlines and rollover\n", LED_CHANNELS, MASTER ? "master" : "slave");
 }
 '''
 
 with tempfile.TemporaryDirectory(prefix="aqualight-roles-") as directory:
     temp = Path(directory)
     cpp = temp / "check.cpp"
-    cpp.write_text(STUBS + role_definition + settings_helpers + mutations + CHECKS)
-    for channels in (1, 2):
-        binary = temp / f"roles-{channels}"
+    cpp.write_text(STUBS + role_definition + clock_source + snapshot + settings_helpers + mutations + CHECKS)
+    for channels, pilot, enabled in ((1, 0, 0), (2, 0, 0), (2, 1, 1), (1, 0, 1), (2, 0, 1)):
+        binary = temp / f"roles-{channels}-{pilot}-{enabled}"
         subprocess.run([
             os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
-            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", f"-DLED_CHANNELS={channels}",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", f"-DLED_CHANNELS={channels}", f"-DLED_BLE_ONLY={pilot}", f"-DLED_BLE_ENABLED={enabled}",
             "-I", str(ROOT / "src"), str(cpp), "-o", str(binary),
         ], check=True)
         subprocess.run([str(binary)], check=True)

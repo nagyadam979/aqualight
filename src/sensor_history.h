@@ -70,7 +70,7 @@ inline float populationDeviation(float m2, uint32_t count) { return std::sqrt(st
 struct Window {
   Record current;
 
-  // The open window is owned by the sensor task. A backward clock adjustment
+  // The open window has a single owner. A backward clock adjustment
   // pauses accumulation until time catches up to that window again.
   Record advance(uint32_t epoch) {
     if (!current.count || windowStart(epoch) <= current.start) return {};

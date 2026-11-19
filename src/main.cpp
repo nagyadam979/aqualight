@@ -1,14 +1,13 @@
 #include <Arduino.h>
-#include <AHTxx.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WiFi.h>
-#include <Wire.h>
 #include <driver/gpio.h>
 #include <driver/ledc.h>
 #include <esp_sntp.h>
 #include <esp_attr.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <esp_heap_caps.h>
 #include <esp_wifi.h>
 #include <cJSON.h>
@@ -33,13 +32,19 @@
 #include "board_link.h"
 #include "board_policy.h"
 #include "usb_status_request.h"
+#include "local_pwm.h"
+#include "local_sampling.h"
 #ifndef LED_BLE_ONLY
 #define LED_BLE_ONLY 0
 #endif
-#if LED_BLE_ONLY
+#ifndef LED_BLE_ENABLED
+#define LED_BLE_ENABLED LED_BLE_ONLY
+#endif
+#if LED_BLE_ENABLED
 #include "ble_link.h"
 #include "ble_config.h"
-#else
+#endif
+#if !LED_BLE_ONLY
 #include "mesh_config.h"
 #endif
 #include "web_assets.h"
@@ -109,13 +114,12 @@ constexpr uint32_t RECOVERY_NVS_RETRY_MS = 30000;
 
 BoundedWebServer server(80);
 Preferences preferences;
-AHTxx aht20(AHTXX_ADDRESS_X38, AHT2x_SENSOR);
 aqua::Settings settings = aqua::defaults();
 aqua::Levels actual;
 portMUX_TYPE controllerMux = portMUX_INITIALIZER_UNLOCKED;
 TaskHandle_t controlTaskHandle = nullptr;
 TaskHandle_t sensorTaskHandle = nullptr;
-uint32_t controlTicks = 0, lastControlAt = 0, maxControlGapMs = 0;
+uint64_t controlTicks = 0, lastControlUs = 0, maxControlGapUs = 0, maxControlLatenessUs = 0;
 std::atomic<bool> pwmOk{false};
 bool pwmAttached[2] = {false, false};
 bool preferencesOpen = false;
@@ -125,25 +129,19 @@ bool settingsDirty = false;
 uint32_t lastManualChange = 0;
 uint32_t lastSaveAttempt = 0;
 bool lastSaveFailed = false;
-bool sensorReady = false;
-bool sensorOk = false;
-bool haveSample = false;
-float temperature = NAN;
-float humidity = NAN;
-uint32_t lastSensor = 0;
-uint32_t lastSample = 0;
+aqua::TimingDiagnostics loopDiagnostics;
+aqua::TimingDiagnostics httpDiagnostics;
 #if AQUA_SENSOR_HISTORY
 aqua::history::Window sensorHistoryWindow;
 QueueHandle_t sensorHistoryQueue = nullptr;
 bool sensorHistoryMounted = false;
+std::atomic<uint32_t> droppedHistoryWindows{0};
+struct HistoryClock {
+  uint64_t monotonicUs = 0, epochUs = 0;
+};
+portMUX_TYPE historyClockMux = portMUX_INITIALIZER_UNLOCKED;
+HistoryClock historyClock;
 #endif
-uint32_t lastOutput = 0;
-aqua::SensorDiagnostics sensorDiagnostics;
-aqua::TimingDiagnostics loopDiagnostics;
-aqua::TimingDiagnostics httpDiagnostics;
-int lastInitProbeCode = -1;
-bool firstErrorSdaHigh = false, firstErrorSclHigh = false;
-bool lastErrorSdaHigh = false, lastErrorSclHigh = false;
 enum class TimeSource : uint8_t { None, Browser, Ntp, Rtc, Mesh, Ble };
 std::atomic<TimeSource> timeSource{TimeSource::None};
 String apSsid;
@@ -190,33 +188,13 @@ uint32_t channelStableSince = 0, lastChannelPersistAttempt = 0;
 uint8_t observedRadioChannel = 0;
 bool haveChannelPersistAttempt = false;
 uint32_t peerStateErrors = 0;
-#if LED_BLE_ONLY
+#if LED_BLE_ENABLED
 uint32_t bleReplyFailures = 0;
 bool bleClientValidated = false;
 #endif
 struct CommandTicket { uint32_t id = 0, submitted = 0; };
 CommandTicket commandTickets[5];
 unsigned nextCommandTicket = 0;
-
-struct SensorSnapshot {
-  bool ready = false, okay = false, sampled = false;
-  float temperature = NAN, humidity = NAN;
-  uint32_t sampleAt = 0;
-  aqua::SensorDiagnostics diagnostics;
-  int probe = -1;
-  bool sdaHigh = true, sclHigh = true;
-  bool firstSdaHigh = false, firstSclHigh = false;
-  bool lastSdaHigh = false, lastSclHigh = false;
-};
-portMUX_TYPE sensorMux = portMUX_INITIALIZER_UNLOCKED;
-SensorSnapshot publishedSensor;
-
-SensorSnapshot sensorSnapshot() {
-  portENTER_CRITICAL(&sensorMux);
-  const SensorSnapshot result = publishedSensor;
-  portEXIT_CRITICAL(&sensorMux);
-  return result;
-}
 
 aqua::Levels outputSnapshot() {
   portENTER_CRITICAL(&controllerMux);
@@ -226,10 +204,6 @@ aqua::Levels outputSnapshot() {
 }
 
 bool setAccessPoint(bool enabled);
-void applyOutput();
-void requestOutput() {
-  if (controlTaskHandle) xTaskNotifyGive(controlTaskHandle);
-}
 
 struct WifiCredentials {
   uint8_t version = 1;
@@ -298,6 +272,27 @@ bool startPwm() {
   return true;
 }
 
+void setClockSource(TimeSource source) {
+#if AQUA_SENSOR_HISTORY
+  HistoryClock reference;
+  if (source != TimeSource::None) {
+    const uint64_t before = esp_timer_get_time();
+    timeval wall;
+    if (gettimeofday(&wall, nullptr) == 0 && wall.tv_sec >= static_cast<time_t>(MIN_EPOCH) &&
+        wall.tv_sec <= static_cast<time_t>(MAX_EPOCH)) {
+      const uint64_t after = esp_timer_get_time();
+      reference = {before + (after - before) / 2, static_cast<uint64_t>(wall.tv_sec) * 1000000 + wall.tv_usec};
+    }
+  }
+  // The sampler can resolve UTC from RAM at handoff. Later clock corrections
+  // cannot change the epoch of samples already accumulated.
+  portENTER_CRITICAL(&historyClockMux);
+  if (!reference.epochUs || reference.monotonicUs >= historyClock.monotonicUs) historyClock = reference;
+  portEXIT_CRITICAL(&historyClockMux);
+#endif
+  timeSource.store(source);
+}
+
 bool readClock(time_t &epoch, tm &local) {
   epoch = time(nullptr);
   return timeSource.load() != TimeSource::None && epoch >= static_cast<time_t>(MIN_EPOCH) &&
@@ -305,17 +300,24 @@ bool readClock(time_t &epoch, tm &local) {
 }
 
 #if AQUA_SENSOR_HISTORY
-void advanceSensorHistory(uint32_t epoch) {
+void submitHistorySample(const aqua::sampling::SensorSnapshot &sample) {
+  if (!sensorHistoryQueue) return;
+  portENTER_CRITICAL(&historyClockMux);
+  const HistoryClock reference = historyClock;
+  portEXIT_CRITICAL(&historyClockMux);
+  if (!reference.epochUs || sample.completedUs < reference.monotonicUs) return;
+  const uint64_t epoch = (reference.epochUs + sample.completedUs - reference.monotonicUs) / 1000000;
+  if (epoch > MAX_EPOCH) return;
   const auto record = sensorHistoryWindow.advance(epoch);
-  if (record.count && xQueueSend(sensorHistoryQueue, &record, 0) != pdTRUE)
-    Serial.println("[HISTORY] Queue full; window dropped.");
+  if (record.count && xQueueSend(sensorHistoryQueue, &record, 0) != pdTRUE) ++droppedHistoryWindows;
+  if (sample.okay) sensorHistoryWindow.sample(epoch, sample.temperature, sample.humidity);
 }
 
 void pollSensorHistory(uint32_t now) {
   static uint32_t lastAttempt = 0;
   static unsigned failedAttempts = 0;
   aqua::history::Record record;
-  if (!sensorHistoryQueue || (failedAttempts && !aqua::due(now, lastAttempt, 1000)) ||
+  if (!sensorHistoryMounted || !sensorHistoryQueue || (failedAttempts && !aqua::due(now, lastAttempt, 1000)) ||
       xQueuePeek(sensorHistoryQueue, &record, 0) != pdTRUE) return;
   lastAttempt = now;
   if (!aqua::history::save(record)) {
@@ -335,34 +337,40 @@ uint32_t outputDuty(float level, uint8_t channel) {
 #endif
 }
 
-void applyOutput() {
-  if (!pwmOk) return;
-  time_t epoch;
-  tm local = {};
-  const bool valid = readClock(epoch, local);
+aqua::pwm::Snapshot pwmSnapshot() {
+  aqua::pwm::Snapshot input{};
   portENTER_CRITICAL(&controllerMux);
-  const auto program = settings;
-  const auto previousOutput = actual;
+  input.settings = settings;
   portEXIT_CRITICAL(&controllerMux);
-  aqua::Levels desired = aqua::output(program, valid,
-      local.tm_hour * 3600UL + local.tm_min * 60UL + local.tm_sec);
-#if LED_CHANNELS == 1
-  desired.cool = 0;  // No second output on this board.
-#endif
-  const float values[] = {desired.warm, desired.cool};
-  const float previous[] = {previousOutput.warm, previousOutput.cool};
-  for (uint8_t i = 0; i < LED_CHANNELS; ++i) {
-    const uint32_t value = outputDuty(values[i], i);
-    if (value == outputDuty(previous[i], i)) continue;
-    if (!writePwmValue(i, value)) {
-      stopPwm();
-      Serial.println("[PWM] WRITE FAILED: all outputs held OFF.");
-      return;
+  // Resume the saved daily program as soon as a valid local clock is available.
+  if (input.settings.mode == aqua::Mode::Auto) {
+    time_t epoch;
+    tm local = {};
+    input.clockValid = readClock(epoch, local);
+    if (input.clockValid) {
+      input.secondOfDay = local.tm_hour * 3600UL + local.tm_min * 60UL + local.tm_sec;
+      input.autoPermitted[0] = input.autoPermitted[1] = true;
     }
   }
+  return input;
+}
+
+bool writeOutputLevel(uint8_t channel, float level) {
+  return pwmOk && writePwmValue(channel, outputDuty(level, channel));
+}
+
+void completeOutputCycle(aqua::Levels levels, uint64_t atUs, uint64_t latenessUs) {
   portENTER_CRITICAL(&controllerMux);
-  actual = desired;
+  if (controlTicks && atUs - lastControlUs > maxControlGapUs) maxControlGapUs = atUs - lastControlUs;
+  if (latenessUs > maxControlLatenessUs) maxControlLatenessUs = latenessUs;
+  actual = levels;
+  lastControlUs = atUs;
+  ++controlTicks;
   portEXIT_CRITICAL(&controllerMux);
+}
+
+void controlWorker(void *) {
+  aqua::pwm::runWorker(LED_CHANNELS, pwmSnapshot, writeOutputLevel, completeOutputCycle, stopPwm);
 }
 
 void appendCurve(String &text, const aqua::Curve &curve) {
@@ -420,7 +428,15 @@ bool saveAndApply(const aqua::Settings &candidate) {
   settings = candidate;
   portEXIT_CRITICAL(&controllerMux);
   settingsDirty = false;
-  requestOutput();
+  return true;
+}
+
+bool decodeBootSettings(const String &stored, aqua::Settings &loaded) {
+  if (stored.length() > 512 || stored.length() != strlen(stored.c_str()) ||
+      !aqua::parseSettings(stored.c_str(), loaded)) return false;
+#if !LED_BLE_ONLY
+  if (loaded.mode == aqua::Mode::Manual) loaded.mode = aqua::Mode::Off;
+#endif
   return true;
 }
 
@@ -436,13 +452,14 @@ void loadSettings() {
   wifiRecovery.begin(restarts);
   recoveryStorageError = restarts > aqua::WIFI_RECOVERY_MAX_RESTARTS;
   if (preferences.isKey("settings")) {
-    const String stored = preferences.getString("settings");
-    if (stored.length() > 512 || stored.length() != strlen(stored.c_str()) ||
-        !aqua::parseSettings(stored.c_str(), settings)) {
-      settings = aqua::defaults();
+    aqua::Settings loaded = aqua::defaults();
+    if (!decodeBootSettings(preferences.getString("settings"), loaded)) {
       storageOk = false;
       Serial.println("[NVS] Invalid settings; defaults active, lamp OFF.");
     }
+    portENTER_CRITICAL(&controllerMux);
+    settings = loaded;
+    portEXIT_CRITICAL(&controllerMux);
   }
   if (preferences.isKey("wifi") && preferences.getBytesLength("wifi") == sizeof(wifi)) {
     WifiCredentials stored;
@@ -575,12 +592,12 @@ void initializeClock(uint32_t recoveryMarker) {
   const time_t retained = time(nullptr);
   if (aqua::resumeRecoveryClock(esp_reset_reason() == ESP_RST_SW, recoveryMarker,
                                retained, MIN_EPOCH, MAX_EPOCH)) {
-    timeSource.store(TimeSource::Rtc);
+    setClockSource(TimeSource::Rtc);
     Serial.println("[TIME] Retained RTC clock after Wi-Fi recovery restart.");
   } else {
     timeval unset = {};
     settimeofday(&unset, nullptr);
-    timeSource.store(TimeSource::None);
+    setClockSource(TimeSource::None);
   }
 }
 
@@ -621,81 +638,6 @@ void pollWifiRecovery(uint32_t now) {
                 wifiRecovery.used(), aqua::WIFI_RECOVERY_MAX_RESTARTS);
   ESP.restart();
   ledota::unlock();  // Only reached by test doubles or if restart unexpectedly returns.
-}
-
-void captureSensorErrorLines() {
-  lastErrorSdaHigh = gpio_get_level(static_cast<gpio_num_t>(I2C_SDA));
-  lastErrorSclHigh = gpio_get_level(static_cast<gpio_num_t>(I2C_SCL));
-  if (!sensorDiagnostics.haveError) {
-    firstErrorSdaHigh = lastErrorSdaHigh;
-    firstErrorSclHigh = lastErrorSclHigh;
-  }
-}
-
-bool startSensor() {
-  const uint32_t started = millis();
-  const bool ready = aht20.begin(I2C_SDA, I2C_SCL, 100000, 50000);
-  // AHTxx sets the Stream timeout; set the ESP32 hardware timeout explicitly too.
-  Wire.setTimeOut(50);
-  const uint32_t duration = millis() - started;
-  // AHTxx::begin/softReset do not update getStatus(); never report its stale
-  // measurement code as the cause of an initialization failure.
-  const uint8_t status = ready ? AHTXX_NO_ERROR : 253;
-  lastInitProbeCode = -1;
-  if (!ready) {
-    captureSensorErrorLines();
-    // Read-only address probe after failure, bounded by the same I2C timeout.
-    Wire.beginTransmission(AHTXX_ADDRESS_X38);
-    lastInitProbeCode = Wire.endTransmission(true);
-  }
-  sensorDiagnostics.recordInit(ready, status, duration, millis());
-  Serial.println(ready ? "[AHT20] Initialized at 0x38" : "[AHT20] Init failed; retry in 5 s.");
-  if (!ready) Serial.printf("[DIAG] sensor init status=%u (%s) duration=%lu ms probe=%d SDA=%d SCL=%d\n",
-      status, aqua::sensorStatusText(status), static_cast<unsigned long>(sensorDiagnostics.lastInitMs),
-      lastInitProbeCode, lastErrorSdaHigh, lastErrorSclHigh);
-  return ready;
-}
-
-void updateSensor(uint32_t now) {
-  if (!aqua::due(now, lastSensor, 5000)) return;
-  lastSensor = now;
-#if AQUA_SENSOR_HISTORY
-  time_t epoch;
-  tm local;
-  if (sensorHistoryQueue && readClock(epoch, local)) advanceSensorHistory(epoch);
-#endif
-  if (!sensorReady) {
-    sensorReady = startSensor();
-    return;
-  }
-  const uint32_t started = millis();
-  const float nextTemperature = aht20.readTemperature();
-  const float nextHumidity = aht20.readHumidity(AHTXX_USE_READ_DATA);
-  sensorOk = aht20.getStatus() == AHTXX_NO_ERROR && nextTemperature != AHTXX_ERROR &&
-      nextHumidity != AHTXX_ERROR && std::isfinite(nextTemperature) && std::isfinite(nextHumidity) &&
-      nextTemperature >= -40 && nextTemperature <= 85 && nextHumidity >= 0 && nextHumidity <= 100;
-  const uint8_t status = !sensorOk && aht20.getStatus() == AHTXX_NO_ERROR ? 254 : aht20.getStatus();
-  if (!sensorOk) captureSensorErrorLines();
-  sensorDiagnostics.recordRead(sensorOk, status, millis() - started, millis());
-  if (!sensorOk) {
-    temperature = humidity = NAN;
-    sensorReady = false;
-    Serial.printf("[AHT20] Read failed, status=%u (%s), duration=%lu ms SDA=%d SCL=%d; lamp control continues.\n",
-        status, aqua::sensorStatusText(status), static_cast<unsigned long>(sensorDiagnostics.lastReadMs),
-        gpio_get_level(static_cast<gpio_num_t>(I2C_SDA)), gpio_get_level(static_cast<gpio_num_t>(I2C_SCL)));
-    return;
-  }
-  temperature = nextTemperature;
-  humidity = nextHumidity;
-  haveSample = true;
-  lastSample = millis();
-#if AQUA_SENSOR_HISTORY
-  if (sensorHistoryQueue && readClock(epoch, local)) {
-    advanceSensorHistory(epoch);
-    sensorHistoryWindow.sample(epoch, nextTemperature, nextHumidity);
-  }
-#endif
-  Serial.printf("[AHT20] %.2f C | %.2f %%RH\n", temperature, humidity);
 }
 
 String jsonString(const String &value) {
@@ -759,9 +701,9 @@ void appendTimingJson(String &text, const aqua::TimingDiagnostics &timing) {
 }
 
 String diagnosticsJson() {
-  const auto sample = sensorSnapshot();
+  const auto sample = aqua::sampling::snapshot();
   const auto &sensor = sample.diagnostics;
-  String text; text.reserve(1500);
+  String text; text.reserve(1700);
   text = "{\"resetReason\":\""; text += resetReasonName(); text += '"';
   text += ",\"freeHeap\":"; text += ESP.getFreeHeap();
   text += ",\"minFreeHeap\":"; text += ESP.getMinFreeHeap();
@@ -769,12 +711,20 @@ String diagnosticsJson() {
   text += ",\"loop\":"; appendTimingJson(text, loopDiagnostics);
   text += ",\"http\":"; appendTimingJson(text, httpDiagnostics);
   portENTER_CRITICAL(&controllerMux);
-  const uint32_t ticks = controlTicks, lastTick = lastControlAt, maxGap = maxControlGapMs;
+  const uint64_t ticks = controlTicks, lastTickUs = lastControlUs, maxGapUs = maxControlGapUs;
+  const uint64_t latenessUs = maxControlLatenessUs;
   portEXIT_CRITICAL(&controllerMux);
-  text += ",\"control\":{\"ticks\":"; text += ticks;
-  text += ",\"lastAgeMs\":"; text += ticks ? String(static_cast<uint32_t>(millis() - lastTick)) : "null";
-  text += ",\"maxGapMs\":"; text += maxGap; text += '}';
+  text += ",\"control\":{\"ticks\":"; text += static_cast<unsigned long long>(ticks);
+  text += ",\"lastAgeMs\":"; text += ticks ? String((static_cast<uint64_t>(esp_timer_get_time()) - lastTickUs) / 1000) : "null";
+  text += ",\"maxGapMs\":"; text += static_cast<unsigned long long>(maxGapUs / 1000);
+  text += ",\"maxLatenessUs\":"; text += static_cast<unsigned long long>(latenessUs); text += '}';
+#if AQUA_SENSOR_HISTORY
+  text += ",\"history\":{\"droppedWindows\":"; text += droppedHistoryWindows.load(); text += '}';
+#endif
   text += ",\"sensor\":{\"ready\":"; text += sensor.ready ? "true" : "false";
+  text += ",\"validSlots\":"; text += static_cast<unsigned long long>(sample.validSlots);
+  text += ",\"failedSlots\":"; text += static_cast<unsigned long long>(sample.failedSlots);
+  text += ",\"missedSlots\":"; text += static_cast<unsigned long long>(sample.missedSlots);
   text += ",\"lastStatus\":"; text += sensor.lastStatus;
   text += ",\"lastStatusText\":\""; text += aqua::sensorStatusText(sensor.lastStatus); text += '"';
   text += ",\"initAttempts\":"; text += sensor.initAttempts;
@@ -806,43 +756,6 @@ String diagnosticsJson() {
 }
 
 
-void publishSensor() {
-  SensorSnapshot sample;
-  sample.ready = sensorReady; sample.okay = sensorOk; sample.sampled = haveSample;
-  sample.temperature = temperature; sample.humidity = humidity; sample.sampleAt = lastSample;
-  sample.diagnostics = sensorDiagnostics; sample.probe = lastInitProbeCode;
-  sample.sdaHigh = gpio_get_level(static_cast<gpio_num_t>(I2C_SDA));
-  sample.sclHigh = gpio_get_level(static_cast<gpio_num_t>(I2C_SCL));
-  sample.firstSdaHigh = firstErrorSdaHigh; sample.firstSclHigh = firstErrorSclHigh;
-  sample.lastSdaHigh = lastErrorSdaHigh; sample.lastSclHigh = lastErrorSclHigh;
-  portENTER_CRITICAL(&sensorMux);
-  publishedSensor = sample;
-  portEXIT_CRITICAL(&sensorMux);
-}
-
-void sensorWorker(void *) {
-  sensorReady = startSensor();
-  publishSensor();
-  lastSensor = millis() - 5000;
-  for (;;) {
-    updateSensor(millis());
-    publishSensor();
-    vTaskDelay(pdMS_TO_TICKS(10));
-  }
-}
-
-void controlWorker(void *) {
-  for (;;) {
-    applyOutput();
-    const uint32_t now = millis();
-    portENTER_CRITICAL(&controllerMux);
-    if (controlTicks && static_cast<uint32_t>(now - lastControlAt) > maxControlGapMs) maxControlGapMs = now - lastControlAt;
-    lastControlAt = now; ++controlTicks;
-    portEXIT_CRITICAL(&controllerMux);
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
-  }
-}
-
 String meshJson() {
 #if LED_BLE_ONLY
   return "{\"role\":\"standalone\",\"ready\":false,\"peerOnline\":false}";
@@ -872,7 +785,7 @@ String meshJson() {
 }
 
 String buildState() {
-  const auto sample = sensorSnapshot();
+  const auto sample = aqua::sampling::snapshot();
   const auto output = outputSnapshot();
   time_t epoch;
   tm local = {};
@@ -934,7 +847,7 @@ String buildState() {
   state += ",\"diagnostics\":"; state += diagnosticsJson();
   state += ",\"configRevision\":"; state += configRevision;
   state += ",\"mesh\":"; state += meshJson();
-#if LED_BLE_ONLY
+#if LED_BLE_ENABLED
   const auto counts = blelink::counters();
   state += ",\"ble\":{\"ready\":"; state += blelink::ready() ? "true" : "false";
   state += ",\"connected\":"; state += blelink::connected() ? "true" : "false";
@@ -956,7 +869,7 @@ void sendState() {
 }
 
 String maintenanceStatus() {
-  const auto sample = sensorSnapshot();
+  const auto sample = aqua::sampling::snapshot();
   const auto output = outputSnapshot();
   time_t epoch;
   tm local = {};
@@ -1006,7 +919,8 @@ MutationResult validateMutation(const char *path, const aqua::HttpRequest &reque
   return {200, ""};
 }
 
-MutationResult executeMutation(const char *path, const aqua::HttpRequest &request) {
+MutationResult executeMutation(const char *path, const aqua::HttpRequest &request,
+                               TimeSource commandTimeSource = TimeSource::Browser) {
   const auto validation = validateMutation(path, request);
   if (validation.status != 200) return validation;
   if (!strcmp(path, "/api/mode")) {
@@ -1021,7 +935,6 @@ MutationResult executeMutation(const char *path, const aqua::HttpRequest &reques
       portENTER_CRITICAL(&controllerMux);
       settings.mode = candidate.mode;
       portEXIT_CRITICAL(&controllerMux);
-      requestOutput();
     }
     if (!saveAndApply(candidate)) return {503, "A mentés sikertelen. A kikapcsolás ettől még működik."};
   } else if (!strcmp(path, "/api/manual")) {
@@ -1037,7 +950,6 @@ MutationResult executeMutation(const char *path, const aqua::HttpRequest &reques
     ++configRevision;
     settingsDirty = true;
     lastManualChange = millis();
-    requestOutput();
   } else if (!strcmp(path, "/api/program")) {
     const String warm = request.arg("warmPoints"), cool = request.arg("coolPoints");
     auto candidate = settings;
@@ -1051,13 +963,8 @@ MutationResult executeMutation(const char *path, const aqua::HttpRequest &reques
       return {400, "Érvénytelen dátum; 2024–2099 közötti idő állítható be."};
     timeval value = {static_cast<time_t>(epoch), 0};
     if (settimeofday(&value, nullptr)) return {503, "Az óra beállítása sikertelen."};
-#if LED_BLE_ONLY
-    timeSource.store(TimeSource::Ble);
-#else
-    timeSource.store(TimeSource::Browser);
-#endif
+    setClockSource(commandTimeSource);
     ++configRevision;
-    requestOutput();
   } else if (!strcmp(path, "/api/wifi")) {
     if (!MASTER) return {409, "Az otthoni Wi-Fi beállítását a master boardnak kell küldeni."};
     const String ssid = request.arg("ssid"), password = request.arg("password");
@@ -1323,7 +1230,8 @@ void updateRadioPolicy(uint32_t now) {
     const bool desired = accessPointPolicy.desired(now, peerOnline, masterNetworkConnected, clients);
     if (desired != apActive && (!haveApAttempt || aqua::due(now, lastApAttempt, 5000))) setAccessPoint(desired);
     // An attached maintenance client keeps its channel; no scan may throw it off.
-    const uint8_t next = channelSearchPolicy.next(now, peerOnline, radioChannel, clients);
+    const uint8_t next = accessPointPolicy.maintenanceActive(now) ? 0
+        : channelSearchPolicy.next(now, peerOnline, radioChannel, clients);
     if (next && !ledota::busy() && esp_wifi_set_channel(next, WIFI_SECOND_CHAN_NONE) == ESP_OK) radioChannel = next;
   }
   if (radioChannel != observedRadioChannel) {
@@ -1368,7 +1276,7 @@ void acceptPeerSnapshot(const char *data, size_t length, uint32_t now) {
         current >= static_cast<time_t>(MIN_EPOCH) && current <= static_cast<time_t>(MAX_EPOCH);
     if (aqua::shouldAdoptPeerClock(MASTER, localValid, current, target)) {
       timeval value = {target, 0};
-      if (settimeofday(&value, nullptr) == 0) { timeSource.store(TimeSource::Mesh); requestOutput(); }
+      if (settimeofday(&value, nullptr) == 0) setClockSource(TimeSource::Mesh);
     }
   }
   cJSON_Delete(state);
@@ -1414,7 +1322,7 @@ void pollMesh(uint32_t now) {
   if (aqua::due(now, lastStatePublished, 2000)) publishLocalState();
 }
 
-#if LED_BLE_ONLY
+#if LED_BLE_ENABLED
 // BLE carries one flat envelope with three string fields, not arbitrary JSON.
 // Reject nesting before cJSON so a malformed peer cannot grow its parse stack.
 bool flatBleEnvelope(const char *data, size_t length) {
@@ -1433,6 +1341,16 @@ bool flatBleEnvelope(const char *data, size_t length) {
     else if (c == '}') { if (!depth) return false; --depth; }
   }
   return !quoted && !depth;
+}
+
+bool admittedBleMutation(const char* path) {
+  if (!strcmp(path, "/api/mode") || !strcmp(path, "/api/manual") ||
+      !strcmp(path, "/api/program") || !strcmp(path, "/api/time")) return true;
+#if !LED_BLE_ONLY
+  // The existing mutation keeps hotspot ownership on the slave (master: 409).
+  if (!strcmp(path, "/api/maintenance/ap")) return true;
+#endif
+  return false;
 }
 
 void pollBle(uint32_t now) {
@@ -1461,8 +1379,7 @@ void pollBle(uint32_t now) {
         body = buildState(); status = body.length() ? 200 : 503;
         if (!body.length()) body = "{\"error\":\"Nincs elegendő memória az állapothoz.\"}";
       } else if (!strcmp(method->valuestring, "POST") &&
-          (!strcmp(path->valuestring, "/api/mode") || !strcmp(path->valuestring, "/api/manual") ||
-           !strcmp(path->valuestring, "/api/program") || !strcmp(path->valuestring, "/api/time")) &&
+          admittedBleMutation(path->valuestring) &&
           strlen(form->valuestring) <= 1536) {
         MutationResult result{503, "Nincs elegendő memória a parancshoz."};
         std::unique_ptr<aqua::HttpRequest> request(new (std::nothrow) aqua::HttpRequest());
@@ -1471,7 +1388,7 @@ void pollBle(uint32_t now) {
           header += strlen(form->valuestring); header += "\r\n\r\n";
           request->feed(reinterpret_cast<const uint8_t *>(header.c_str()), header.length());
           request->feed(reinterpret_cast<const uint8_t *>(form->valuestring), strlen(form->valuestring));
-          result = executeMutation(path->valuestring, *request);
+          result = executeMutation(path->valuestring, *request, TimeSource::Ble);
           request->reset();
         }
         status = result.status;
@@ -1518,10 +1435,11 @@ void pollUsbStatus(uint32_t now) {
   }
   if (!pending) return;
   if (aqua::due(now, requestedAt, 2000)) { pending = false; return; }
-  const auto sample = sensorSnapshot();
+  const auto sample = aqua::sampling::snapshot();
   const auto output = outputSnapshot();
   portENTER_CRITICAL(&controllerMux);
-  const uint32_t ticks = controlTicks, gap = maxControlGapMs, lastTick = lastControlAt;
+  const uint64_t ticks = controlTicks, gap = maxControlGapUs / 1000, lastTickUs = lastControlUs;
+  const uint64_t latenessUs = maxControlLatenessUs;
   portEXIT_CRITICAL(&controllerMux);
 #if LED_BLE_ONLY
   const boardlink::Counters counters{};
@@ -1534,20 +1452,29 @@ void pollUsbStatus(uint32_t now) {
 #endif
   time_t epoch; tm local = {};
   const bool clock = readClock(epoch, local);
-  char line[352];
+#if LED_BLE_ENABLED
+  const bool bleReady = blelink::ready(), bleConnected = blelink::connected();
+#else
+  const bool bleReady = false, bleConnected = false;
+#endif
+  char line[512];
   const int length = snprintf(line, sizeof(line),
-    "{\"usbStatus\":1,\"version\":\"%s\",\"up\":%lu,\"net\":%u,\"ip\":\"%u.%u.%u.%u\",\"sta\":%u,\"reason\":%d,\"ch\":%u,\"peer\":%u,\"ap\":%u,\"clock\":%u,\"ticks\":%lu,\"age\":%lu,\"gap\":%lu,\"http\":%lu,\"reads\":%lu,\"errors\":%lu,\"heap\":%lu,\"radio\":%lu,\"warm\":%.2f,\"cool\":%.2f}\n",
+    "{\"usbStatus\":1,\"version\":\"%s\",\"up\":%lu,\"net\":%u,\"ip\":\"%u.%u.%u.%u\",\"sta\":%u,\"reason\":%d,\"ch\":%u,\"peer\":%u,\"ap\":%u,\"clock\":%u,\"bleReady\":%u,\"bleConnected\":%u,\"ticks\":%llu,\"age\":%llu,\"gap\":%llu,\"lateUs\":%llu,\"http\":%lu,\"reads\":%lu,\"errors\":%lu,\"validSlots\":%llu,\"failedSlots\":%llu,\"missedSlots\":%llu,\"heap\":%lu,\"radio\":%lu,\"warm\":%.2f,\"cool\":%.2f}\n",
     LED_CONTROL_VERSION, static_cast<unsigned long>(uptimeMs / 1000),
     networkConnected ? 1u : 0u,
     static_cast<unsigned>(ip[0]), static_cast<unsigned>(ip[1]), static_cast<unsigned>(ip[2]), static_cast<unsigned>(ip[3]),
     staAttemptActive ? 1u : 0u,
     static_cast<int>(lastStaReason.load()), static_cast<unsigned>(radioChannel),
     peerConnected ? 1u : 0u, apActive ? 1u : 0u, clock ? 1u : 0u,
-    static_cast<unsigned long>(ticks), static_cast<unsigned long>(ticks ? static_cast<uint32_t>(millis() - lastTick) : UINT32_MAX),
-    static_cast<unsigned long>(gap),
+    bleReady ? 1u : 0u, bleConnected ? 1u : 0u,
+    static_cast<unsigned long long>(ticks),
+    static_cast<unsigned long long>(ticks ? (static_cast<uint64_t>(esp_timer_get_time()) - lastTickUs) / 1000 : UINT32_MAX),
+    static_cast<unsigned long long>(gap), static_cast<unsigned long long>(latenessUs),
     static_cast<unsigned long>(httpDiagnostics.maxMs),
     static_cast<unsigned long>(sample.diagnostics.readAttempts),
     static_cast<unsigned long>(sample.diagnostics.readFailures),
+    static_cast<unsigned long long>(sample.validSlots), static_cast<unsigned long long>(sample.failedSlots),
+    static_cast<unsigned long long>(sample.missedSlots),
     static_cast<unsigned long>(ESP.getFreeHeap()), static_cast<unsigned long>(counters.radioRecoveries),
     static_cast<double>(output.warm), static_cast<double>(output.cool));
   if (length > 0 && static_cast<size_t>(length) < sizeof(line) && Serial.availableForWrite() >= length) {
@@ -1563,6 +1490,20 @@ void setup() {
   const uint32_t recoveryMarker = wifiRecoveryClockMarker;
   wifiRecoveryClockMarker = 0;
   pwmOk = startPwm();
+  // Both local tasks outrank the Arduino loop (priority 1).
+  if (xTaskCreate(controlWorker, "led-control", 3072, nullptr, 3, &controlTaskHandle) != pdPASS) {
+    controlTaskHandle = nullptr;
+    stopPwm();
+  }
+#if AQUA_SENSOR_HISTORY
+  sensorHistoryQueue = xQueueCreate(8, sizeof(aqua::history::Record));
+  static aqua::sampling::Pins sensorPins{I2C_SDA, I2C_SCL, submitHistorySample};
+#else
+  static aqua::sampling::Pins sensorPins{I2C_SDA, I2C_SCL};
+#endif
+  if (xTaskCreate(aqua::sampling::worker, "aht20", 4096, &sensorPins, 2, &sensorTaskHandle) != pdPASS)
+    sensorTaskHandle = nullptr;
+
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
   Serial.setTxBufferSize(512);  // Fit a complete compact status line without splitting it.
   Serial.setTxTimeoutMs(1);  // Keep USB logging waits short when the host stops reading.
@@ -1571,37 +1512,42 @@ void setup() {
   const uint32_t started = millis();
   while (!Serial && !aqua::due(millis(), started, 1500)) delay(10);
   Serial.println("\nAquaLight master/slave controller " LED_CONTROL_VERSION);
+  if (!controlTaskHandle) Serial.println("[CONTROL] Worker could not start; outputs OFF.");
+  if (!sensorTaskHandle) Serial.println("[AHT20] Worker could not start.");
   loadSettings();
-  initializeClock(recoveryMarker);
   setenv("TZ", TIMEZONE, 1); tzset();
+  initializeClock(recoveryMarker);
   if (!MASTER) pinMode(9, INPUT_PULLUP);  // SuperMini BOOT: hold 3 s for maintenance AP, no reset.
-  if (xTaskCreate(controlWorker, "led-control", 3072, nullptr, 2, &controlTaskHandle) != pdPASS) {
-    controlTaskHandle = nullptr; stopPwm(); Serial.println("[CONTROL] Worker could not start; outputs OFF.");
-  }
 #if AQUA_SENSOR_HISTORY
   sensorHistoryMounted = aqua::history::mount();
-  if (sensorHistoryMounted) sensorHistoryQueue = xQueueCreate(8, sizeof(aqua::history::Record));
   if (!sensorHistoryMounted || !sensorHistoryQueue) Serial.println("[HISTORY] Sensor logging unavailable.");
 #endif
-  if (xTaskCreate(sensorWorker, "aht20", 4096, nullptr, 1, &sensorTaskHandle) != pdPASS) {
-    sensorTaskHandle = nullptr; Serial.println("[AHT20] Worker could not start.");
-  }
+#if LED_BLE_ENABLED
+  const char* bleName = LED_CHANNELS == 2 ? "AquaLight terrarium" : "AquaLight LED-szalag";
+  const bool bleReady = blelink::begin({LED_CHANNELS, bleconfig::passkey, bleName, LED_CONTROL_VERSION});
+  Serial.printf("[BLE] %s.\n", bleReady ? "ready" : "initialization failed");
+#endif
 #if LED_BLE_ONLY
-  const bool bleReady = blelink::begin({LED_CHANNELS, bleconfig::passkey, "AquaLight terrarium", LED_CONTROL_VERSION});
   ledota::begin(false);
-  Serial.printf("[BLE] %s; Wi-Fi/ESP-NOW are inactive.\n", bleReady ? "ready" : "initialization failed");
 #else
   startNetwork();  // ESP-NOW starts before any router connection can succeed/fail.
+  if (!MASTER && LED_BLE_ENABLED) {
+    // Keep cableless maintenance reachable across an OTA reboot, even before
+    // the phone reconnects over BLE. An attached AP client extends this window.
+    accessPointPolicy.force(millis());
+    setAccessPoint(true);
+  }
   if (MASTER) {
-    sntp_set_time_sync_notification_cb([](timeval *) { timeSource.store(TimeSource::Ntp); requestOutput(); });
+    sntp_set_time_sync_notification_cb([](timeval *) { setClockSource(TimeSource::Ntp); });
     configTzTime(TIMEZONE, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
   }
   configureRoutes();
-  ledota::begin(MASTER);
+  // BLE + Wi-Fi need the cloud firmware worker's permanent 12 KiB stack budget.
+  // Keep boot validation/flash locking and local ArduinoOTA available.
+  ledota::begin(MASTER && !LED_BLE_ENABLED);
   maintenance::begin(apPassword, flushPendingSettings, maintenanceStatus);
 #endif
   previousMillis = millis();
-  requestOutput();
   Serial.printf("[READY] role=%s mode=%s; slave fallback AP only on setup/failure.\n", MASTER ? "master" : "slave", modeName(settings.mode));
 }
 
@@ -1610,9 +1556,10 @@ void loop() {
   const uint32_t loopStarted = now;
   uptimeMs += static_cast<uint32_t>(now - previousMillis);
   previousMillis = now;
-#if LED_BLE_ONLY
+#if LED_BLE_ENABLED
   pollBle(now);
-#else
+#endif
+#if !LED_BLE_ONLY
   pollMesh(now);
 #if AQUA_SENSOR_HISTORY
   pollSensorHistory(now);
@@ -1634,13 +1581,17 @@ void loop() {
   }
   if (maintenance::rebootRequested() && settingsDirty) flushPendingSettings();
   portENTER_CRITICAL(&controllerMux);
-  const bool controlHealthy = controlTicks && static_cast<uint32_t>(millis() - lastControlAt) < 500;
+  const uint64_t completedUs = lastControlUs;
+  const bool haveControlCycle = controlTicks != 0;
   portEXIT_CRITICAL(&controllerMux);
+  const bool controlHealthy = haveControlCycle && static_cast<uint64_t>(esp_timer_get_time()) - completedUs < 500000;
   const bool transportHealthy =
 #if LED_BLE_ONLY
       blelink::ready() && bleClientValidated;
+#elif LED_BLE_ENABLED
+      serverStarted && maintenance::localOtaReady() && blelink::ready();
 #else
-      serverStarted;
+      serverStarted && maintenance::localOtaReady();
 #endif
   const bool healthy = pwmOk && storageOk && transportHealthy && controlTaskHandle && sensorTaskHandle && controlHealthy;
   ledota::poll(healthy, !settingsDirty && storageOk);

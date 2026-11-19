@@ -1,8 +1,31 @@
 # AquaLight
 
-Az új, kétboardos rendszer fejlesztői átadása a [kommunikációs és megvalósítási tervben](KOMMUNIKACIOS_TERV.md) található. A tervhez tartozó szoftveres modellek együtt futtathatók a `python3 -B tools/communication_model/run_checks.py` paranccsal.
+A [2026. november 19-i napzáró átadás](docs/NAPZARO-2026-11-19.md) rögzíti a tényleges eszközállapotot, teszteket és nyitott kérdéseket.
+
+Az új, kétboardos rendszer fejlesztői átadása a [kommunikációs és megvalósítási tervben](KOMMUNIKACIOS_TERV.md) található. A korábbi terv modelljei az archivált, szigorúbb követelményeket vizsgálják.
+
+**Nyitott hiba – a BLE-kapcsolat nem stabil:** a felhasználó utolsó visszajelzése szerint gyorsan megszakad. Az átmenetileg sikeres kapcsolódás és a nulla hibaszámláló nem igazolja a tartós működést. Következő feladat ennek reprodukálása és javítása; a kiváltó ok még ismeretlen.
+
+**Aktuális üzemi firmware: terrárium 1.4.0, LED-szalag 1.4.2.** A PWM és az AHT20 külön helyi feladatban fut. Az AUTO mindkét üzemi profilon érvényes idő után az aznapi mentett programot folytatja, újraindítás után is. Idő nélkül 0% a kimenet. A kézi felülbírálás újrainduláskor OFF-ra vált, a fényerőértékek és görbék megmaradnak. A közvetlen BLE-kezelés integrálva van; az óránkénti felhős mérésfeltöltés további fejlesztés. A dokumentum későbbi verziózott részei korábbi kiadásokat is leírnak. [Aktuális egyszerűsített terv](KOMMUNIKACIOS_TERV.md)
+
+**Előzmény – az 1.3.4 telepítésekor:** 2026. november 19-én az **1.3.4 USB-n felkerült a terráriumra**, az alkalmazáskép visszaellenőrzésével. Előtte teljes flashmentés készült. A partíciós tábla, a beállítások és a mérési tár helye változatlan; az élő API igazolja a mód, a görbék és a kézi értékek megőrzését. A firmware a hibás I²C-átvitel utáni külön címpróbát elhagyja, amely a korábbi változatban a szenzorhibát processzorhibává tehette. A LED-szalagra abban a telepítési lépésben még nem került új firmware. [Ellenőrzési eredmények](docs/TELEPITES-1.3.4.md).
 
 ESP32-C3 SuperMini terráriumvilágítás teljes spektrumú (lila, kék + piros) és hideg fehér LED-szalaggal és AHT20-szenzorral. A teljes webes felület és a világításvezérlés az ESP-n található, külső JavaScript nélkül. Az opcionális, aláírt firmware-frissítés külön Firebase-csatornát használ; a világítás internet és felhő nélkül is működik.
+
+## Bluetooth-kezelés – terrárium 1.4.0, LED-szalag 1.4.2
+
+**A LED-szalagon telepített 1.4.2:** a hotspot BLE-ről indítható; indulás után tízperces karbantartási ablakot ad, csatlakozott kliens mellett nyitva marad. Az új firmware-ről végzett ismételt teljes OTA és újraindulás aktív BLE-kapcsolat mellett is sikeres. A görbék és a kézi fényerőértékek megmaradtak; a próba közbeni felhasználói módváltást megőriztük. Az 1.4.2 a lezárt webes kapcsolatok puffereit is felszabadítja. A nagy adatküldési adagokkal végzett próba memóriahiányos állapotot okozott; a javított feltöltő 1024 bájtos adagokkal, legalább 20 ms szünettel sikeresen frissített. A hotspotgomb első próbájánál hiányzott a visszaigazolás; újracsatlakozás után a felhasználó szerint működik. Az aktuális BLE-kapcsolat, hotspot és OTA rendben, a megszakadás pontos oka nem bizonyított. [Aktuális telepítési eredmények](docs/TELEPITES-1.4.2.md) · [Előzmények](docs/OTA-ELOELLENORZES-1.4.1.md).
+
+Az 1.4.0 USB-n a terráriumra került. A normál firmware-ben a BLE a Wi-Fi/webfelület és az ESP-NOW mellett fut. Az automata világítás, a mérés és a mentett beállítások megmaradnak. A korábbi BLE-only pilot külön profilként marad elérhető.
+
+- [Terrárium, két csatorna](https://aqualight-ble-20261118.info302269.chatgpt.site/): válaszd az **AquaLight terrarium** eszközt.
+- [LED-szalag, egy csatorna](https://aqualight-ble-20261118.info302269.chatgpt.site/led-strip.html): válaszd az **AquaLight LED-szalag** eszközt. A szalagon az 1.4.2 OTA-n telepítve, az ismételt OTA ellenőrizve.
+
+Android Chrome-ban a **Csatlakozás** gomb nyitja az eszközválasztót. A rendszer a meglévő hatjegyű párosítási PIN-t kéri, amely a helyi `.ota-credentials-ble.json` fájlban van. A PIN nincs az oldalban. Kapcsolódáskor a felület ellenőrzi a csatornaszámot, állapotot olvas, majd beállítja a telefon idejét. Kézi fényerő, OFF/AUTO mód, napi görbe és élő mérések kezelhetők; egyszerre egy telefon kapcsolódhat. Rossz célboardnál nem küld időt vagy módosítást. A két oldal első betöltés után offline is gyorsítótárazható.
+
+A BLE memóriáját egy kapcsolatra korlátoztuk; a nem használt central/observer szerepek nem futnak. Az automatikus felhős **firmware-kereső** a BLE-s üzemi profilokon nem indul, hogy maradjon memória a kezelésre. Az USB és a helyi ArduinoOTA megmarad. Ez nem a később tervezett mérésfeltöltés.
+
+A hardver USB-n és LAN-on `bleReady` állapotot jelez. A felhasználó visszaigazolta, hogy a terrárium BLE-kezelése telefonról működik. A Mac Bluetooth-keresője ebben a környezetben nem indult el. [Telepítési és ellenőrzési eredmények](docs/TELEPITES-1.4.0.md).
 
 ## A terrárium fővezérlője
 
@@ -11,12 +34,12 @@ A kétcsatornás ESP32-C3 önállóan vezérli a terrárium világítását és 
 | Feladat | Működés |
 | --- | --- |
 | Világítás | A GPIO0 a teljes spektrumú, a GPIO4 a hideg fehér csatornát vezérli. Mindkettőnek saját kézi fényereje és 2–16 pontos napi görbéje van. A pontok között a fényerő folyamatosan változik. A mód, a görbék és a kézi értékek NVS-ben maradnak meg. |
-| Idő | A napi program magyar helyi idő szerint fut. A master NTP-ből, böngészőből vagy saját érvényes idő hiányában a még járó társvezérlőtől kaphat időt. Teljes áramtalanítás után a kézi mód azonnal működik, az automata az óraszinkronra vár. |
+| Idő | A korábbi kiadás napi programja magyar helyi idő szerint fut. A master NTP-ből, böngészőből vagy saját érvényes idő hiányában a még járó társvezérlőtől kaphat időt. Az 1.3.4 forrásában ezek az időforrások a napi programot is vezérlik. |
 | Klíma | Az AHT20 külön feladatban mér. A főciklus a lezárt tízperces összesítéseket flashbe menti, és a helyi felületen letölthetővé teszi az előzményeket. [A mérési napló részletei](#terrárium-mérési-naplója) |
 | Hálózat és kezelés | A master az otthoni Wi-Fi-n szolgálja ki mindkét panelt. A párosított LED-szalaggal titkosított ESP-NOW kapcsolaton cserél állapotot és parancsokat. Mindkét board önállóan futtatja a mentett programját. A tartalék hotspotot a LED-szalag biztosítja. |
 | Karbantartás | A master USB-n, helyi ArduinoOTA-val vagy aláírt felhős kiadásból frissíthető. Az USB-s állapotlekérdezés és a helyi Telnet diagnosztikát ad. A webfelületről elindítható a társvezérlő karbantartási hotspotja. |
 
-A Wi-Fi-s master az aktív változat. Az alábbi BLE-próba külön, félretett kísérlet.
+Az 1.4.0 üzemi változat együtt használja a BLE-t és a meglévő hálózati szolgáltatásokat. Az alábbi BLE-only leírás a korábbi, külön pilot történeti dokumentációja.
 
 ## Androidos BLE-próba – 1.4.0-ble
 
@@ -77,7 +100,7 @@ python3 tools/generate_mesh_config.py --init \
 
 Meglévő privát fájlt a parancs nem ír felül. Az így készült firmware-ek az adott pár privát kulcsait tartalmazzák; a korábbi nyilvános Firebase-kiadási példák nem alkalmazhatók változtatás nélkül ezekre a képekre.
 
-A `tools/generate_web_assets.py` automatikusan és determinisztikusan készíti a tömörített oldalakat. A `tools/upload_local_ota.py` a telepített Arduino-feltöltő hitelesítését használja, folyamatos TCP-küldéssel és párhuzamos válaszolvasással; alapértelmezése csak preflight. A tényleges feltöltéshez külön `--upload` kapcsoló szükséges. Jelszót az ignorált helyi credential-fájlból olvas, nem parancssori argumentumból.
+A `tools/generate_web_assets.py` automatikusan és determinisztikusan készíti a tömörített oldalakat. A `tools/upload_local_ota.py` a telepített Arduino-feltöltő hitelesítését használja, 1024 bájtos adagokkal, legalább 20 ms szünettel és párhuzamos válaszolvasással; alapértelmezése csak preflight. A tényleges feltöltéshez külön `--upload` kapcsoló szükséges. Jelszót az ignorált helyi credential-fájlból olvas, nem parancssori argumentumból.
 
 | Jel | GPIO |
 | --- | --- |
@@ -106,7 +129,7 @@ A 13 bites felbontás a C3 14 bites maximuma alatt marad, így a teljesen bekapc
 
 Az **1.2.6-os diagnosztikai változat** a fényvezérlés és a szenzor újrapróbálási ütemének módosítása nélkül közli az első és utolsó szenzorhibát, a mérési és inicializálási hibaszámlálókat, a hibakori SDA/SCL-szinteket, valamint az utolsó és maximális műveleti időket. Az adatokat a **Frissítés és diagnosztika → Működési diagnosztika** rész, a `/api/state` új `diagnostics` objektuma és a Telnet `status` is mutatja. A számlálók az utolsó újraindítás óta érvényesek; a sikeres helyreállás nem törli a hibaelőzményt. A főciklus és a HTTP-kezelés 500 ms feletti befejezett műveleteit külön számlálja; ezek mért idők, nem végrehajtási határidők. Memóriastatisztikát és újraindítási okot is közöl.
 
-A szenzor mérési hibakódjai: `1` foglalt, `2` I²C ACK-hiba, `3` hiányos adat, `4` CRC-hiba. A helyi `253` inicializálási hibát, a `254` érvénytelen numerikus vagy tartományon kívüli mintát jelöl. Az AHTxx `begin/softReset` nem frissíti a mérési hibakódot, ezért az inicializálás eredményét külön kezeljük. Sikertelen inicializálás után egy 50 ms-os I²C-időkorláttal végzett címpróba külön közli a Wire eredményét (`0` ACK, `2` NACK, `5` időtúllépés); ez nem jelent busz-visszaállítást. Régebbi firmware-en a felület a hiányzó diagnosztikát kezeli.
+A szenzor mérési hibakódjai: `1` foglalt, `2` sikertelen I²C mérési parancs, `3` hiányos vagy érvénytelen állapotú adat, `4` CRC-hiba. A helyi `253` inicializálási hibát, a `254` érvénytelen numerikus vagy tartományon kívüli mintát jelöl. Az 1. munkacsomagban az AHT20 feladat közvetlenül az ESP-IDF I²C-illesztőjét használja, öt másodperces ütemmel és alkalmanként legfeljebb egy újrapróbálással. Az 1.3.4 a hibás átvitel utáni külön I²C-címpróbát nem futtatja, mert ez a használt illesztőben összeomlást okozhat; a próba eredménye `-1` (nem ismert). A mérés hibakódja és a buszvonalak állapota továbbra is elérhető. A korábbi AHTxx/Wire illesztő külön, 50 ms-os címpróbát használt.
 
 2026. november 18-án a terráriumra USB-n felkerült az **1.2.6-os diagnosztikai változat**. A kiolvasott és a buildben lévő partíciós tábla bájtról bájtra azonos volt; az NVS-t a feltöltés nem írta. Az élő API az új verziót szolgálja ki, a program, mód és kézi értékek megmaradtak, PWM/tároló/óra rendben. A diagnosztika a weboldal lekérésekor **24,48 másodperces HTTP-blokkolást** mért; a szenzorhiba a rövid, eredeti táp és USB mellett végzett megfigyelésben még nem ismétlődött meg. A pontos mérési adatok a `diagnostics/2026-11-18-diagnostic-live.jsonl` és a telepítési összefoglaló fájlban vannak. A led-szallagra nem történt új feltöltés.
 
@@ -160,7 +183,7 @@ python3 test_ota.py
 node test_ui.cjs
 ```
 
-A PlatformIO platform és az AHTxx-könyvtár verziója rögzített. Az USB-s napló 115200 baudon érhető el. A natív teszt C++17-fordítót és annak AddressSanitizer/UBSan támogatását használja; nem igényel külön tesztcsomagot.
+A PlatformIO platform verziója rögzített. Az AHT20 illesztő az SDK részeként elérhető I²C API-ra épül. Az USB-s napló 115200 baudon érhető el. A natív teszt C++17-fordítót és annak AddressSanitizer/UBSan támogatását használja.
 
 ## Korábbi első használat – 1.2.x
 
@@ -180,7 +203,7 @@ Kizárólag a saját Wi-Fi-helyreállítási szoftveres újraindításakor, elő
 
 A saját AP elérhetőségéért az állomáscsatlakozásnak 15 másodperces határideje van. Sikertelen próbálkozás után 30, 60, majd legfeljebb 120 másodperc szünet következik, az AP kikapcsolása nélkül; sikeres csatlakozás visszaállítja a rövid várakozást. A natív, késleltetés nélküli automatikus újracsatlakozás ki van kapcsolva. A hálózati napló jelszavak nélkül jelzi a hibakódot, az utolsó jelerősséget, az AP csatornáját és a következő próbálkozást. Az ESP32-C3 SuperMini rádiójának alapkalibrációja 8,5 dBm; más boardhoz a `LED_WIFI_TX_POWER` fordítási makróval változtatható, például a natív `WIFI_POWER_19_5dBm` értékre. A tényleges beállított teljesítmény a naplóban visszaolvasható.
 
-A mód, a program és a kézi fényerő megmarad újraindításkor. A kézi csúszkák beállítása az utolsó módosítás után 2 másodperccel kerül flashbe; a program és a módváltás azonnal mentődik. Áramszünet után automata módban a kimenetek érvényes új időszinkronig kikapcsolva maradnak. A rendszer nem állít vissza egy régi, elmentett dátumot. Kézi módban óra nélkül is világít a beállított értékkel.
+A program és a kézi fényerőértékek megmaradnak újraindításkor. Az OFF és AUTO mód megmarad; az üzemi profilokon a kézi mód OFF-ra vált. A kézi csúszkák beállítása az utolsó módosítás után 2 másodperccel kerül flashbe; a program és a módváltás azonnal mentődik. Áramszünet után automata módban a kimenetek érvényes új időszinkronig kikapcsolva maradnak. A rendszer nem állít vissza egy régi, elmentett dátumot. Kézi módban óra nélkül is világít a beállított értékkel.
 
 Az AHT20 hibája a lámpavezérlést nem állítja le. A hibás mérés helyett a felület érvénytelen adatot jelez, és az ESP újrapróbálja a szenzor inicializálását. PWM-hiba esetén mindkét kimenet kikapcsolt állapotba kerül.
 
@@ -218,9 +241,9 @@ A `node test_ui.cjs` a tényleges beágyazott JavaScriptet futtatja egyszerű DO
 
 ## Firmware-frissítés
 
-Az alkalmazás verziója a `LED_CONTROL_VERSION` fordítási makró; az aktuális forrásverzió **1.3.2**. A masteren USB-n és HTTP-n visszaigazolt **1.3.2** fut. A slave-re az **1.3.0** OTA-telepítése és kezdeti ESP-NOW-működése igazolt; később a peer-kapcsolat megszűnt. Újraindítása után a slave hotspotja ismét látható, a tartós közös működés még nincs igazolva. Mindkét 1.3.2 változat lefordult, a slave 1.3.2 képe még nincs telepítve. Az Androidos BLE-pilot külön környezetben elkészült (1.4.0-ble), de a masterre telepítése még nincs igazolva; részletei a fenti BLE-próba szakaszban szerepelnek. A részleteket a [telepítési jelentés](diagnostics/1.3.0-implementation-report.md) rögzíti. Az `update` és `maintenance` állapotmezők jelszó nélkül jelzik a frissítés állapotát. A `min_spiffs.csv` partíciós tábla két `0x1e0000` méretű alkalmazáshelyet használ; az NVS címe/mérete (`0x9000`, `0x5000`) és az `otadata` (`0xe000`, `0x2000`) megmarad. A partíciós tábla egyszeri telepítése USB-n történik, az NVS törlése nélkül. Ezután az OTA csak az inaktív alkalmazáshelyet írja.
+Az alkalmazás verziója a `LED_CONTROL_VERSION` fordítási makró; az aktuális forrásverzió **1.4.2**. Telepítve: terrárium **1.4.0 USB**, telefonról visszaigazolva; LED-szalag **1.4.2 helyi OTA**, ismételt OTA-val, csatlakozott BLE-telefon mellett is ellenőrizve. A BLE-only pilot külön regressziós profil, nem a jelenlegi üzemi firmware. [Aktuális telepítési jelentés](docs/TELEPITES-1.4.2.md). Az `update` és `maintenance` állapotmezők jelszó nélkül jelzik a frissítés állapotát. A `min_spiffs.csv` partíciós tábla két `0x1e0000` méretű alkalmazáshelyet használ; az NVS címe/mérete (`0x9000`, `0x5000`) és az `otadata` (`0xe000`, `0x2000`) megmarad. A partíciós tábla egyszeri telepítése USB-n történik, az NVS törlése nélkül. Ezután az OTA csak az inaktív alkalmazáshelyet írja.
 
-A webes frissítés gomb külön, nyilvános Firebase-kiadási csatornán keres új firmware-t. A kiadás aláírt manifesztből és alkalmazásképből áll; az otthoni Wi-Fi adatai az eszközön maradnak, a fordított firmware azonban tartalmazhat helyi hitelesítő adatot, ezért eszközre szabott buildet nem szabad nyilvános firmware-csatornára feltölteni. A kiadási cél a BeeScale által is használt `terrarium1` Firebase-projekt külön `led-control-terrarium1` Hosting-oldala. A kétcsatornás csatorna címe `https://led-control-terrarium1.web.app/channels/stable.json`, az egycsatornásé `https://led-control-terrarium1.web.app/channels/stable-1ch.json`. A meglévő BeeScale-oldal és a CafePlant projekt változatlan. A vezérlő indulás után 60 másodperccel, majd sikeres ellenőrzések után 30 percenként keres kiadást; a webes gombbal korábban is indítható keresés. A hálózati letöltés külön munkaszálon fut. A beállításmentés befejezése előtt nincs szándékos újraindítás; az új felhős kép indulási állapotát a vezérlő ellenőrzi.
+**Történeti felhős kiadási eljárás:** a jelenlegi BLE-s üzemi profilokon a felhős firmware-kereső nem indul; helyi ArduinoOTA vagy USB használható. A korábbi webes frissítés gomb külön, nyilvános Firebase-kiadási csatornán keresett új firmware-t. A kiadás aláírt manifesztből és alkalmazásképből áll; az otthoni Wi-Fi adatai az eszközön maradnak, a fordított firmware azonban tartalmazhat helyi hitelesítő adatot, ezért eszközre szabott buildet nem szabad nyilvános firmware-csatornára feltölteni. A kiadási cél a BeeScale által is használt `terrarium1` Firebase-projekt külön `led-control-terrarium1` Hosting-oldala. A kétcsatornás csatorna címe `https://led-control-terrarium1.web.app/channels/stable.json`, az egycsatornásé `https://led-control-terrarium1.web.app/channels/stable-1ch.json`. A meglévő BeeScale-oldal és a CafePlant projekt változatlan. A vezérlő indulás után 60 másodperccel, majd sikeres ellenőrzések után 30 percenként keres kiadást; a webes gombbal korábban is indítható keresés. A hálózati letöltés külön munkaszálon fut. A beállításmentés befejezése előtt nincs szándékos újraindítás; az új felhős kép indulási állapotát a vezérlő ellenőrzi.
 
 2026. november 16-án mindkét boardra helyi, hitelesített ArduinoOTA-val került az **1.2.0** firmware: négyzetes fényerőskálával, 13 bites PWM-mel, mobilos pontmozgatás-kapcsolóval, visszavonással és a régebbi/azonos verziójú felhős képek elleni védelemmel. Újraindulás után mindkét board az új verziót és az új kezelőfelületet szolgálta ki; a mentett programok, üzemmódok és kézi értékek megmaradtak, a PWM-, szenzor- és tárolóállapot rendben volt. Ez a helyi OTA és a szoftveres állapot ellenőrzése; a fényerőgörbe tényleges megítélése a lámpán történik. A felhős csatornák továbbra is az alábbi korábbi kiadásra mutatnak.
 

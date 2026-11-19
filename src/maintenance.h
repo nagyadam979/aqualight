@@ -104,6 +104,8 @@ using StatusCallback = String (*)();
 void begin(const String &password, SaveCallback save, StatusCallback status);
 void poll();
 String stateJson();
+// Local OTA has been initialized; ArduinoOTA does not expose bind success.
+bool localOtaReady();
 bool rebootRequested();
 void rebootIfSafe(bool canReboot);
 

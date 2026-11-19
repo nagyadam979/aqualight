@@ -1,5 +1,8 @@
 #include "ble_link.h"
-#if defined(LED_BLE_ONLY) && LED_BLE_ONLY
+#ifndef LED_BLE_ENABLED
+#define LED_BLE_ENABLED LED_BLE_ONLY
+#endif
+#if LED_BLE_ENABLED
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <freertos/FreeRTOS.h>
@@ -182,4 +185,4 @@ Counters counters() {
   result.connections = connects.load(); result.disconnects = disconnects.load(); return result;
 }
 }  // namespace blelink
-#endif  // LED_BLE_ONLY
+#endif  // LED_BLE_ENABLED

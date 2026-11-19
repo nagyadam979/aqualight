@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Exercise production mesh protocol and ESP-NOW adapter with deterministic doubles.
 
-No board, radio, credentials or network access. Tests session-bound commands,
+No board, radio, credentials or network access. Tests both board roles, session-bound commands,
 fragmentation/reassembly under loss/reordering, application ACK/idempotence,
 deadlines, bounded callbacks/queues and transport callback failure containment.
 """
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import tempfile
 
@@ -294,6 +295,28 @@ BaseType_t xQueueSend(QueueHandle_t,const void*,TickType_t);
 BaseType_t xQueueReceive(QueueHandle_t,void*,TickType_t);
 void vQueueDelete(QueueHandle_t);
 BaseType_t xQueueReset(QueueHandle_t);
+
+#include <cstring>
+#include <deque>
+#include <vector>
+struct HostQueue {
+  size_t depth;
+  size_t itemSize;
+  std::deque<std::vector<uint8_t>> items;
+
+  BaseType_t send(const void* data) {
+    if (items.size() >= depth) return pdFALSE;
+    auto* bytes = static_cast<const uint8_t*>(data);
+    items.emplace_back(bytes, bytes + itemSize);
+    return pdTRUE;
+  }
+  BaseType_t receive(void* data) {
+    if (items.empty()) return pdFALSE;
+    std::memcpy(data, items.front().data(), itemSize);
+    items.pop_front();
+    return pdTRUE;
+  }
+};
 '''
 ESPNOW_H = r'''
 #pragma once
@@ -324,7 +347,6 @@ ADAPTER_CHECKS = r'''
 #include <cassert>
 #include <cstdio>
 #include <cstring>
-#include <deque>
 #include <vector>
 #include "board_link.h"
 #include "esp_now.h"
@@ -333,25 +355,22 @@ using namespace boardlink;
 uint32_t fakeNow=0;
 uint32_t millis(){return fakeNow;}
 uint32_t esp_random(){return 0x12345678;}
-struct Queue {unsigned depth;size_t size;std::deque<std::vector<uint8_t>> items;};
-Queue* queue=nullptr;
+HostQueue* queue=nullptr;
 unsigned queueSendCalls=0,queueReceiveCalls=0,initCalls=0,deinitCalls=0,sendCalls=0;
 bool pmkOkay=true,sendOkay=true,holdCallback=false,initOkay=true;
 recv_cb_t rxCallback=nullptr;send_cb_t txCallback=nullptr;
 uint8_t configuredMac[6],configuredPmk[16],configuredLmk[16];
 std::vector<Frame> sent;
-QueueHandle_t xQueueCreate(UBaseType_t depth,size_t size){assert(!queue);queue=new Queue{depth,size,{}};return queue;}
+QueueHandle_t xQueueCreate(UBaseType_t depth,size_t size){assert(!queue);queue=new HostQueue{depth,size,{}};return queue;}
 void vQueueDelete(QueueHandle_t q){assert(q==queue);delete queue;queue=nullptr;}
 BaseType_t xQueueReset(QueueHandle_t q){assert(q==queue);queue->items.clear();return pdTRUE;}
 BaseType_t xQueueSend(QueueHandle_t q,const void* data,TickType_t wait){
  assert(q==queue && wait==0);++queueSendCalls;
- if(queue->items.size()==queue->depth)return pdFALSE;
- const auto* bytes=static_cast<const uint8_t*>(data);queue->items.emplace_back(bytes,bytes+queue->size);return pdTRUE;
+ return queue->send(data);
 }
 BaseType_t xQueueReceive(QueueHandle_t q,void* data,TickType_t wait){
  assert(q==queue && wait==0);++queueReceiveCalls;
- if(queue->items.empty())return pdFALSE;
- std::memcpy(data,queue->items.front().data(),queue->size);queue->items.pop_front();return pdTRUE;
+ return queue->receive(data);
 }
 esp_err_t esp_now_init(){++initCalls;return initOkay?ESP_OK:ESP_FAIL;}
 esp_err_t esp_now_deinit(){++deinitCalls;return ESP_OK;}
@@ -528,6 +547,187 @@ int main(){
 '''
 
 
+PAIRED_ADAPTER_CHECKS = r'''
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include "board_link.h"
+#include "esp_now.h"
+#include "freertos/queue.h"
+
+#define boardlink single_channel
+#include "single_channel/board_link.h"
+#undef boardlink
+
+namespace dual = boardlink;
+namespace single = single_channel;
+uint32_t now = 0;
+uint32_t millis() { return now; }
+
+struct Radio {
+  uint8_t mac[6];
+  uint32_t boot;
+  recv_cb_t receive = nullptr;
+  send_cb_t sent = nullptr;
+  esp_now_peer_info_t peer{};
+  uint8_t pmk[16]{};
+};
+
+Radio dualRadio{{2, 0, 0, 0, 0, 2}, 100};
+Radio singleRadio{{2, 0, 0, 0, 0, 1}, 200};
+Radio* active = nullptr;
+bool connected = true;
+bool dropNextAck = false;
+unsigned droppedAcks = 0;
+
+uint32_t esp_random() { return active->boot; }
+esp_err_t esp_now_init() { return ESP_OK; }
+esp_err_t esp_now_deinit() { return ESP_OK; }
+esp_err_t esp_now_set_pmk(const uint8_t* key) {
+  std::memcpy(active->pmk, key, sizeof active->pmk);
+  return ESP_OK;
+}
+esp_err_t esp_now_add_peer(const esp_now_peer_info_t* peer) {
+  assert(peer->encrypt && peer->ifidx == WIFI_IF_STA && peer->channel == 0);
+  active->peer = *peer;
+  return ESP_OK;
+}
+esp_err_t esp_now_register_recv_cb(recv_cb_t callback) { active->receive = callback; return ESP_OK; }
+esp_err_t esp_now_register_send_cb(send_cb_t callback) { active->sent = callback; return ESP_OK; }
+esp_err_t esp_now_unregister_recv_cb() { active->receive = nullptr; return ESP_OK; }
+esp_err_t esp_now_unregister_send_cb() { active->sent = nullptr; return ESP_OK; }
+
+esp_err_t esp_now_send(const uint8_t* mac, const uint8_t* bytes, size_t length) {
+  Radio& peer = active == &dualRadio ? singleRadio : dualRadio;
+  assert(length >= dual::HEADER_SIZE && length <= dual::FRAME_LIMIT);
+  assert(std::memcmp(mac, peer.mac, sizeof peer.mac) == 0);
+  assert(std::memcmp(peer.peer.peer_addr, active->mac, sizeof active->mac) == 0);
+  assert(std::memcmp(peer.peer.lmk, active->peer.lmk, sizeof peer.peer.lmk) == 0);
+  assert(std::memcmp(peer.pmk, active->pmk, sizeof peer.pmk) == 0);
+  if (connected && peer.receive) {
+    if (dropNextAck && bytes[5] == static_cast<uint8_t>(dual::Protocol::Kind::Ack)) {
+      dropNextAck = false;
+      ++droppedAcks;
+      // Application data can go missing even when the sender saw MAC success.
+    } else {
+      wifi_pkt_rx_ctrl_t control{6};
+      esp_now_recv_info_t packet{active->mac, peer.mac, &control};
+      peer.receive(&packet, bytes, static_cast<int>(length));
+    }
+    active->sent(nullptr, ESP_NOW_SEND_SUCCESS);
+  } else {
+    active->sent(nullptr, ESP_NOW_SEND_FAIL);
+  }
+  return ESP_OK;
+}
+
+QueueHandle_t xQueueCreate(UBaseType_t depth, size_t length) { return new HostQueue{depth, length, {}}; }
+void vQueueDelete(QueueHandle_t handle) { delete static_cast<HostQueue*>(handle); }
+BaseType_t xQueueReset(QueueHandle_t handle) {
+  static_cast<HostQueue*>(handle)->items.clear();
+  return pdTRUE;
+}
+BaseType_t xQueueSend(QueueHandle_t handle, const void* data, TickType_t wait) {
+  assert(wait == 0);
+  return static_cast<HostQueue*>(handle)->send(data);
+}
+BaseType_t xQueueReceive(QueueHandle_t handle, void* data, TickType_t wait) {
+  assert(wait == 0);
+  return static_cast<HostQueue*>(handle)->receive(data);
+}
+
+template <typename Config>
+Config config(bool master, const Radio& peer) {
+  Config value;
+  value.master = master;
+  value.channels = master ? 2 : 1;
+  std::memcpy(value.peerMac, peer.mac, sizeof value.peerMac);
+  std::memset(value.pmk, 0x23, sizeof value.pmk);
+  std::memset(value.lmk, 0x45, sizeof value.lmk);
+  return value;
+}
+
+void advance(uint32_t until) {
+  for (; now < until; now += 25) {
+    active = &dualRadio;
+    dual::tick(now);
+    active = &singleRadio;
+    single::tick(now);
+  }
+}
+
+int main() {
+  active = &dualRadio;
+  assert(dual::begin(config<dual::Config>(true, singleRadio)));
+  active = &singleRadio;
+  assert(single::begin(config<single::Config>(false, dualRadio)));
+  assert(!dual::online(now) && !single::online(now));
+  advance(100);
+  assert(dual::online(now) && single::online(now));
+  assert(dual::peerBootId() == single::localBootId() && single::peerBootId() == dual::localBootId());
+  assert(dual::lastPeerChannel() == 6 && single::lastPeerChannel() == 6);
+
+  const auto id = dual::queueCommand("/api/mode", "mode=manual");
+  assert(id);
+  advance(200);
+  single::ReceivedCommand command;
+  assert(single::receiveCommand(command));
+  assert(command.id == id && std::string(command.path) == "/api/mode");
+  assert(std::string(command.form) == "mode=manual");
+  assert(dual::commandStatus(id).phase == dual::CommandPhase::Pending);
+  dropNextAck = true;
+  assert(single::replyCommand(id, 200, "", 7));
+  advance(300);
+  assert(droppedAcks == 1 && dual::commandStatus(id).phase == dual::CommandPhase::Pending);
+  advance(1000);
+  assert(!single::receiveCommand(command));
+  assert(single::counters().rxCommandDuplicates == 1);
+  assert(dual::commandStatus(id).phase == dual::CommandPhase::Applied);
+  assert(dual::commandStatus(id).status == 200 && dual::commandStatus(id).configRevision == 7);
+
+  const std::string snapshot = "{\"configRevision\":7,\"data\":\"" + std::string(700, 'x') + "\"}";
+  assert(single::publishState(snapshot.data(), snapshot.size()));
+  char state[dual::STATE_LIMIT + 1];
+  size_t length = 0;
+  advance(1025);
+  assert(!dual::receiveState(state, sizeof state, &length));
+  advance(1250);
+  assert(dual::receiveState(state, sizeof state, &length));
+  assert(std::string(state, length) == snapshot);
+
+  const auto offlineId = dual::queueCommand("/api/mode", "mode=off");
+  assert(offlineId);
+  connected = false;
+  advance(1250 + dual::COMMAND_TIMEOUT_MS);
+  assert(dual::commandStatus(offlineId).phase == dual::CommandPhase::Pending);
+  advance(now + 25);
+  assert(dual::commandStatus(offlineId).phase == dual::CommandPhase::Timeout);
+  assert(dual::commandStatus(offlineId).status == 504 && !single::receiveCommand(command));
+  assert(dual::counters().txMacFailed > 0);
+  advance(now + dual::ONLINE_MS);
+  assert(!dual::online(now) && !single::online(now));
+  assert(dual::queueCommand("/api/mode", "mode=off") == 0);
+
+  connected = true;
+  advance(now + 2000);
+  assert(dual::online(now) && single::online(now));
+  assert(!single::receiveCommand(command));
+  const auto resumedId = dual::queueCommand("/api/mode", "mode=off");
+  assert(resumedId && resumedId != offlineId);
+  advance(now + 100);
+  assert(single::receiveCommand(command) && command.id == resumedId);
+  assert(single::replyCommand(resumedId, 200, "", 8));
+  advance(now + 100);
+  assert(dual::commandStatus(resumedId).phase == dual::CommandPhase::Applied);
+  assert(dual::commandStatus(resumedId).configRevision == 8);
+  assert(dual::commandStatus(offlineId).phase == dual::CommandPhase::Timeout);
+
+  std::puts("PASS paired aqualight / aqualight1ch ESP-NOW adapters: fragmented state, dropped application ACK and duplicate suppression, timeout/offline, reconnection and new command");
+}
+'''
+
+
 def compile_and_run(name, source, temp, extra_sources=(), include_dirs=()):
     cpp, binary = temp / (name + ".cpp"), temp / name
     cpp.write_text(source)
@@ -549,3 +749,15 @@ with tempfile.TemporaryDirectory(prefix="aqualight-board-link-") as directory:
                        "freertos/queue.h": QUEUE_H}.items():
         (includes / name).write_text(body)
     compile_and_run("adapter", ADAPTER_CHECKS, temp, [ROOT / "src/board_link.cpp"], [includes])
+
+    # The adapters use singletons on-device. Isolate the second instance's
+    # namespace so both production implementations can run on the same host.
+    adapter_sources = ROOT / "src"
+    second_headers = includes / "single_channel"
+    second_headers.mkdir()
+    for name in ("mesh_protocol.h", "board_link.h"):
+        shutil.copyfile(adapter_sources / name, second_headers / name)
+    second_adapter = temp / "single_channel_adapter.cpp"
+    second_adapter.write_text('#define boardlink single_channel\n#include "board_link.cpp"\n')
+    compile_and_run("paired_adapters", PAIRED_ADAPTER_CHECKS, temp,
+                    [adapter_sources / "board_link.cpp", second_adapter], [includes])

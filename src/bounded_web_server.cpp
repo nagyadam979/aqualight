@@ -39,8 +39,13 @@ void BoundedWebServer::close(Session &s) {
   s.active = s.responding = s.invalidHeaders = false;
   if (s.request && (current_ < 0 || &sessions_[current_] != &s)) { s.request->reset(); s.request.reset(); }
   s.headerCount = 0;
-  for (auto &header : s.headers) { header.name = String(); header.value = String(); }
-  s.responseHeader = String(); s.ownedBody = String();
+  // Empty String moves retain capacity on ESP32; null assignment releases it.
+  for (auto &header : s.headers) {
+    header.name = static_cast<const char *>(nullptr);
+    header.value = static_cast<const char *>(nullptr);
+  }
+  s.responseHeader = static_cast<const char *>(nullptr);
+  s.ownedBody = static_cast<const char *>(nullptr);
   s.stream.reset();
   s.body = nullptr; s.bodyLength = s.headerSent = s.bodySent = 0;
 }

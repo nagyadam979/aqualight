@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export the existing terrarium UI as an offline-capable BLE-only web app.
+"""Export the existing terrarium and LED-strip UIs as an offline-capable BLE-only web app.
 
 This writes static UI assets only. Pairing PINs, device identifiers, hardware
 state and credentials are never read by the exporter or cached by the worker.
@@ -21,15 +21,13 @@ ICON = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect wi
 
 def export(output: Path) -> dict:
     source = (ROOT / "src/web_ui.h").read_text(encoding="utf-8")
-    page = assets.render_asset(source, "INDEX_HTML", 2, "led-control").decode("utf-8")
     head = '''<link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icon.svg" type="image/svg+xml">
 <meta name="mobile-web-app-capable" content="yes">
 <script>window.AQUA_BLE_MODE = true; document.documentElement.dataset.transport = 'ble';</script>
 <script src="./ble_transport.js"></script>
-<style>html[data-transport="ble"] #networkSettings,html[data-transport="ble"] #firmwareUpdateSection,html[data-transport="ble"] #localAccessSection,html[data-transport="ble"] #meshSection{display:none!important}</style>
+<style>html[data-transport="ble"] #networkSettings,html[data-transport="ble"] #firmwareUpdateSection,html[data-transport="ble"] .localTelnet,html[data-transport="ble"] #meshSection{display:none!important}</style>
 '''
-    page = page.replace("</head>", head + "</head>", 1)
     worker_registration = '''<script>
 if ('serviceWorker' in navigator) window.addEventListener('load', () => {
   navigator.serviceWorker.register('./sw.js').then(async () => {
@@ -43,7 +41,6 @@ if ('serviceWorker' in navigator) window.addEventListener('load', () => {
 });
 </script>
 '''
-    page = page.replace("</body>", worker_registration + "</body>", 1)
     manifest = {
         "name": "AquaLight · terrárium", "short_name": "AquaLight", "lang": "hu",
         "start_url": "./", "scope": "./", "display": "standalone",
@@ -51,15 +48,27 @@ if ('serviceWorker' in navigator) window.addEventListener('load', () => {
         "icons": [{"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}],
     }
     output.mkdir(parents=True, exist_ok=True)
-    (output / "index.html").write_text(page, encoding="utf-8")
+    for channels, filename, other, label in [
+        (2, "index.html", "led-strip.html", "led-szallag · 1 csatorna"),
+        (1, "led-strip.html", "index.html", "terrárium · 2 csatorna"),
+    ]:
+        page = assets.render_asset(source, "INDEX_HTML", channels, "led-control").decode("utf-8")
+        target_head = head if channels == 2 else head.replace('manifest.webmanifest', 'led-strip.webmanifest')
+        page = page.replace("</head>", target_head + "</head>", 1)
+        switch = f'<p class="subtle">Másik vezérlő: <a href="./{other}">{label}</a>. Váltás előtt mentsd a programot, hogy a szerkesztés megmaradjon.</p>'
+        page = page.replace('<p id="bleOfflineReady"', switch + '<p id="bleOfflineReady"', 1)
+        page = page.replace("</body>", worker_registration + "</body>", 1)
+        (output / filename).write_text(page, encoding="utf-8")
     (output / "manifest.webmanifest").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    strip_manifest = {**manifest, "name": "AquaLight · led-szallag", "short_name": "led-szallag", "start_url": "./led-strip.html"}
+    (output / "led-strip.webmanifest").write_text(json.dumps(strip_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (output / "icon.svg").write_text(ICON, encoding="utf-8")
     shutil.copyfile(ROOT / "ble-web/ble_transport.js", output / "ble_transport.js")
-    public_files = ["index.html", "ble_transport.js", "manifest.webmanifest", "icon.svg"]
+    public_files = ["index.html", "led-strip.html", "ble_transport.js", "manifest.webmanifest", "led-strip.webmanifest", "icon.svg"]
     digest = hashlib.sha256(b"".join((output / name).read_bytes() for name in public_files)).hexdigest()[:16]
     worker = ''''use strict';
 const CACHE = 'aqualight-ble-__HASH__';
-const ASSETS = ['./', './index.html', './ble_transport.js', './manifest.webmanifest', './icon.svg'];
+const ASSETS = ['./', './index.html', './led-strip.html', './ble_transport.js', './manifest.webmanifest', './led-strip.webmanifest', './icon.svg'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
 });

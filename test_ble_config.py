@@ -134,9 +134,9 @@ class BleConfigTests(unittest.TestCase):
             self.assertNotIn(str(generator.load_config(source)), initialized.stdout + initialized.stderr)
             self.assertFalse((Path(directory) / ".ota-credentials.json").exists())
 
-    def test_normal_build_does_not_require_private_ble_file(self):
+    def test_disabled_ble_does_not_require_private_ble_file(self):
         with tempfile.TemporaryDirectory() as directory:
-            for name, defines in (("aqualight", ()), ("aqualight1ch", ()), ("ordinary", (("LED_BLE_ONLY", 0),))):
+            for name, defines in (("aqualight", ()), ("aqualight1ch", ()), ("ordinary", (("LED_BLE_ONLY", 0),)), ("disabled", (("LED_BLE_ENABLED", 0),))):
                 env = FakeEnv(directory, name, defines)
                 generator.configure_platformio(env)
                 self.assertFalse(env.build.exists())
@@ -152,7 +152,9 @@ class BleConfigTests(unittest.TestCase):
             self.private(source)
             for name, defines, flags in (("aqualight_ble", (), ()),
                                          ("custom", (("LED_BLE_ONLY", 1),), ()),
-                                         ("custom_flags", (), ("LED_BLE_ONLY=1",))):
+                                         ("custom_flags", (), ("LED_BLE_ONLY=1",)),
+                                         ("aqualight", (("LED_BLE_ENABLED", 1),), ()),
+                                         ("aqualight1ch", (), ("LED_BLE_ENABLED=1",))):
                 env = FakeEnv(directory, name, defines, flags)
                 generator.configure_platformio(env)
                 output = env.build / "generated/ble_config.h"

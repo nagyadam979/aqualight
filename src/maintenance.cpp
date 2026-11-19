@@ -201,6 +201,7 @@ String stateJson() {
   return json;
 }
 
+bool localOtaReady() { return otaReady; }
 bool rebootRequested() { return pendingReboot; }
 
 void rebootIfSafe(bool canReboot) {
