@@ -16,7 +16,7 @@ PLATFORM = r'''
 
 using gpio_num_t = int;
 using esp_err_t = int;
-constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 1, ESP_FAIL = 2;
+constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 1, ESP_FAIL = 2, ESP_ERR_TIMEOUT = 0x107;
 constexpr int I2C_NUM_0 = 0, I2C_CLK_SRC_DEFAULT = 1, I2C_ADDR_BIT_LEN_7 = 7;
 struct i2c_master_bus_config_t {
   int i2c_port, sda_io_num, scl_io_num, clk_source, glitch_ignore_cnt;
@@ -101,11 +101,10 @@ const Call &take(char kind) {
   return call;
 }
 void coldStart() { add('O'); add('A'); }
-void init() {
+void init(uint8_t status = 0x18) {
   add('W', {0xba});
   add('W', {0xbe, 0x08, 0x00});
-  add('W', {0x71});
-  add('R', {0x18});
+  add('R', {status});
 }
 void reading(uint8_t status = 0x18, uint32_t rawT = 0x60000, uint32_t rawH = 0xa0000,
              bool badCrc = false, uint64_t readDuration = 1000) {
@@ -201,6 +200,8 @@ void run(unsigned slots = 1) {
   try { aqua::sampling::worker(&pins); }
   catch (const Stop &) {}
   assert(fake.index == fake.calls.size());
+  for (const auto &call : fake.calls)
+    assert(!(call.kind == 'W' && call.bytes.size() == 1 && call.bytes[0] == 0x71));
   assert(fake.snapshots.size() == slots);
 }
 
@@ -216,11 +217,10 @@ int main() {
   coldStart(); init(); reading(); reading();
   run(2);
   // Install, power up, reset, calibrate, read status, then trigger one paired conversion.
-  const uint64_t timings[] = {0, 1000, 102000, 133000, 144000, 145000, 156000, 238000,
-                             5000000, 5082000};
-  assert(fake.observed.size() == 10);
-  for (unsigned i = 0; i < 10; ++i) assert(fake.observed[i].started == timings[i]);
-  checkGood(fake.snapshots[0], 1, 239000);
+  const uint64_t timings[] = {0, 1000, 102000, 133000, 144000, 155000, 237000, 5000000, 5082000};
+  assert(fake.observed.size() == 9);
+  for (unsigned i = 0; i < 9; ++i) assert(fake.observed[i].started == timings[i]);
+  checkGood(fake.snapshots[0], 1, 238000);
   checkGood(fake.snapshots[1], 2, 5083000);
 
   // Bus release flips line levels; diagnostics retain the original failure.
@@ -233,10 +233,13 @@ int main() {
   assert(failedInit.diagnostics.readAttempts == 0 && failedInit.probe == -1);
   assert(failedInit.diagnostics.lastStatus == 253 && failedInit.diagnostics.lastInitMs == 1);
   assert(std::string(failedInit.diagnostics.firstErrorPhase) == "init");
+  assert(std::string(failedInit.diagnostics.lastErrorOp) == "soft_reset");
+  assert(std::string(failedInit.diagnostics.lastErrorCause) == "i2c");
+  assert(failedInit.diagnostics.lastErrorEspErr == ESP_FAIL);
   assert(!failedInit.firstSdaHigh && failedInit.firstSclHigh);
   assert(!failedInit.lastSdaHigh && failedInit.lastSclHigh);
   assert(failedInit.sdaHigh && !failedInit.sclHigh);
-  checkGood(fake.snapshots[1], 2, 5137000);
+  checkGood(fake.snapshots[1], 2, 5136000);
   assert(fake.snapshots[1].probe == -1 && fake.snapshots[1].diagnostics.consecutiveFailures == 0);
 
   // A subsequent init failure uses its own status and preserves the first CRC error and line pair.
@@ -248,7 +251,7 @@ int main() {
   assert(!failedRead.okay && !failedRead.ready && !failedRead.sampled);
   assert(std::isnan(failedRead.temperature) && std::isnan(failedRead.humidity));
   assert(failedRead.diagnostics.firstErrorStatus == 4 && failedRead.diagnostics.lastErrorStatus == 253);
-  assert(failedRead.diagnostics.firstErrorAt == 239 && failedRead.diagnostics.lastErrorAt == 241);
+  assert(failedRead.diagnostics.firstErrorAt == 238 && failedRead.diagnostics.lastErrorAt == 240);
   assert(std::string(failedRead.diagnostics.firstErrorPhase) == "read");
   assert(std::string(failedRead.diagnostics.lastErrorPhase) == "init");
   assert(failedRead.firstSdaHigh && !failedRead.firstSclHigh);
@@ -268,13 +271,13 @@ int main() {
   assert(fake.snapshots[0].diagnostics.firstErrorStatus == 3);
   assert(fake.snapshots[0].diagnostics.lastErrorStatus == 253);
   assert(!fake.snapshots[0].firstSdaHigh && fake.snapshots[0].firstSclHigh);
-  checkGood(fake.snapshots[1], 2, 5137000);
+  checkGood(fake.snapshots[1], 2, 5136000);
 
   // One retry is allowed and successful retry yields one valid slot, even after a bad reading.
   fake = {};
   coldStart(); init(); reading(0x98); add('X'); init(); reading();
   run();
-  checkGood(fake.snapshots[0], 1, 377000);
+  checkGood(fake.snapshots[0], 1, 375000);
   assert(fake.snapshots[0].validSlots == 1 && fake.snapshots[0].failedSlots == 0);
   assert(fake.snapshots[0].diagnostics.firstErrorStatus == 1 && fake.snapshots[0].diagnostics.readFailures == 1);
   assert(fake.snapshots[0].diagnostics.consecutiveFailures == 0);
@@ -287,6 +290,40 @@ int main() {
   assert(!invalid.okay && invalid.failedSlots == 1 && invalid.diagnostics.readFailures == 2);
   assert(invalid.diagnostics.firstErrorStatus == 254 && invalid.diagnostics.lastErrorStatus == 3);
   assert(std::string(aqua::sensorStatusText(invalid.diagnostics.firstErrorStatus)) == "invalid_sample");
+
+  // Preserve a low-level receive error and local busy/calibration causes separately.
+  fake = {};
+  coldStart();
+  add('W', {0xba}); add('W', {0xbe, 0x08, 0x00}); add('R', {}, ESP_FAIL); add('X');
+  add('W', {0xba}); add('W', {0xbe, 0x08, 0x00}); add('R', {}, ESP_FAIL); add('X');
+  run();
+  assert(std::string(fake.snapshots[0].diagnostics.lastErrorOp) == "status_read");
+  assert(std::string(fake.snapshots[0].diagnostics.lastErrorCause) == "i2c");
+  assert(fake.snapshots[0].diagnostics.lastErrorEspErr == ESP_FAIL);
+
+  fake = {};
+  coldStart(); init(0x10); add('X'); init(0x10); add('X');
+  run();
+  assert(std::string(fake.snapshots[0].diagnostics.lastErrorOp) == "calibration_check");
+  assert(std::string(fake.snapshots[0].diagnostics.lastErrorCause) == "uncalibrated");
+  assert(fake.snapshots[0].diagnostics.lastErrorEspErr == 0);
+  assert(std::string(fake.snapshots[0].diagnostics.lastErrorCause) == "uncalibrated");
+
+  fake = {};
+  coldStart(); init(); reading(0x98); add('X'); init(); reading();
+  run();
+  assert(std::string(fake.snapshots[0].diagnostics.lastErrorOp) == "busy_check");
+  assert(std::string(fake.snapshots[0].diagnostics.lastErrorCause) == "busy");
+  assert(fake.snapshots[0].diagnostics.lastErrorEspErr == 0);
+
+  // Local attempt deadline failure is distinguishable from driver I2C errors.
+  fake = {};
+  coldStart(); add('W', {0xba}, ESP_OK, 3600000); add('X');
+  run();
+  assert(fake.snapshots[0].diagnostics.lastErrorStatus == 253);
+  assert(std::string(fake.snapshots[0].diagnostics.lastErrorOp) == "soft_reset");
+  assert(std::string(fake.snapshots[0].diagnostics.lastErrorCause) == "deadline");
+  assert(fake.snapshots[0].diagnostics.lastErrorEspErr == ESP_ERR_TIMEOUT);
 
   // Retry admission includes release time. Exact equality excludes the retry.
   for (const uint64_t slack : {0ULL, 1ULL}) {
@@ -330,7 +367,7 @@ int main() {
   run(2);
   assert(!fake.snapshots[0].okay && fake.snapshots[0].failedSlots == 1);
   assert(fake.snapshots[0].diagnostics.lastStatus == 3);
-  checkGood(fake.snapshots[1], 2, 5137000);
+  checkGood(fake.snapshots[1], 2, 5136000);
 
   // Sample age retains the compatibility millis representation through rollover.
   fake = {};
@@ -338,9 +375,9 @@ int main() {
   const auto origin = fake.now;
   coldStart(); init(); reading(); reading();
   run(2);
-  checkGood(fake.snapshots[0], 1, origin + 239000);
+  checkGood(fake.snapshots[0], 1, origin + 238000);
   checkGood(fake.snapshots[1], 2, origin + 5083000);
-  assert(fake.snapshots[1].sampleAt - fake.snapshots[0].sampleAt == 4844);
+  assert(fake.snapshots[1].sampleAt - fake.snapshots[0].sampleAt == 4845);
   // Both board pinouts sustain a full ten-minute window without other services.
   for (const int scl : {0, 3}) {
     fake = {};
@@ -348,7 +385,7 @@ int main() {
     coldStart(); init();
     for (unsigned i = 0; i < 120; ++i) reading();
     run(120);
-    checkGood(fake.snapshots[0], 1, 239000);
+    checkGood(fake.snapshots[0], 1, 238000);
     for (unsigned i = 1; i < 120; ++i) {
       checkGood(fake.snapshots[i], i + 1, uint64_t(i) * 5000000 + 83000);
     }
@@ -366,14 +403,14 @@ int main() {
   assert(unavailable.completedUs == 119 * 5000000ULL + 4000);
   assert(unavailable.failedSlots == 120 && unavailable.validSlots == 0 && unavailable.missedSlots == 0);
   assert(unavailable.diagnostics.initFailures == 240 && !unavailable.sampled);
-  std::puts("PASS production sensor worker: AHT20 timing and CRC pair, fixed grid, release and retry deadlines, missed and failed slots, retained diagnostics, millis wrap");
+  std::puts("PASS production sensor worker: AHT20 timing/CRC, status read without 0x71 payload, I2C/deadline/busy/calibration diagnostics, fixed grid, release/retry deadlines, missed slots, millis wrap");
 }
 '''
 
 with tempfile.TemporaryDirectory(prefix="aqualight-sensor-path-") as directory:
     temp = Path(directory)
     (temp / "platform.h").write_text(PLATFORM)
-    for name in ("driver/gpio.h", "driver/i2c_master.h", "esp_log.h", "esp_timer.h",
+    for name in ("driver/gpio.h", "driver/i2c_master.h", "esp_err.h", "esp_log.h", "esp_timer.h",
                  "freertos/FreeRTOS.h", "freertos/task.h"):
         stub = temp / name
         stub.parent.mkdir(parents=True, exist_ok=True)

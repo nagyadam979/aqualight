@@ -151,8 +151,8 @@ void loadState() {
   sample.sampleAt = millis() - 5000;
   sample.okay = false;
   sample.probe = 1;
-  sample.diagnostics.recordInit(false, 253, 2000, 1);
-  sample.diagnostics.recordRead(false, 254, 2000, millis());
+  sample.diagnostics.recordInit(false, 253, 2000, 1, "calibration_check", "uncalibrated", 0);
+  sample.diagnostics.recordRead(false, 254, 2000, millis(), "sample_range", "invalid_sample", INT32_MIN);
   constexpr uint32_t slots = 700000;
   sample.validSlots = slots - 40000;
   sample.failedSlots = 30000;
@@ -258,6 +258,9 @@ def main_test():
             assert parsed_loaded["configRevision"] == 12345678
             assert parsed_loaded["diagnostics"]["sensor"]["firstErrorText"] == "init_failed"
             assert parsed_loaded["diagnostics"]["sensor"]["lastErrorText"] == "invalid_sample"
+            assert parsed_loaded["diagnostics"]["sensor"]["lastOp"] == "sample_range"
+            assert parsed_loaded["diagnostics"]["sensor"]["lastCause"] == "invalid_sample"
+            assert parsed_loaded["diagnostics"]["sensor"]["lastEspErr"] == -2147483648
             assert parsed_loaded["network"]["ssid"] == ("\x01" * 32 if channels == 2 else "")
             assert parsed_loaded["update"]["state"] == ("error" if channels == 2 else "local_only")
             print(f"PASS {profile}: ESP-NOW state round-trip, {len(default)} B default / {len(loaded)} B loaded")

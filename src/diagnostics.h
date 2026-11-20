@@ -42,6 +42,9 @@ struct SensorDiagnostics {
   const char *firstErrorPhase = "";
   uint32_t firstErrorAt = 0;
   const char *lastErrorPhase = "";
+  const char *lastErrorOp = "";
+  const char *lastErrorCause = "";
+  int32_t lastErrorEspErr = 0;
   uint32_t lastErrorAt = 0;
   uint32_t initAttempts = 0;
   uint32_t initFailures = 0;
@@ -53,7 +56,8 @@ struct SensorDiagnostics {
   uint32_t lastInitMs = 0;
   uint32_t maxInitMs = 0;
 
-  void recordInit(bool success, uint8_t status, uint32_t durationMs, uint32_t now) {
+  void recordInit(bool success, uint8_t status, uint32_t durationMs, uint32_t now,
+                  const char *operation = "", const char *cause = "", int32_t espError = 0) {
     ++initAttempts;
     ready = success;
     lastStatus = status;
@@ -61,11 +65,12 @@ struct SensorDiagnostics {
     if (durationMs > maxInitMs) maxInitMs = durationMs;
     if (!success) {
       ++initFailures;
-      recordFailure(status, "init", now);
+      recordFailure(status, "init", operation, cause, espError, now);
     }
   }
 
-  void recordRead(bool success, uint8_t status, uint32_t durationMs, uint32_t now) {
+  void recordRead(bool success, uint8_t status, uint32_t durationMs, uint32_t now,
+                  const char *operation = "", const char *cause = "", int32_t espError = 0) {
     ++readAttempts;
     ready = success;
     lastStatus = status;
@@ -74,12 +79,13 @@ struct SensorDiagnostics {
     if (success) consecutiveFailures = 0;
     else {
       ++readFailures;
-      recordFailure(status, "read", now);
+      recordFailure(status, "read", operation, cause, espError, now);
     }
   }
 
  private:
-  void recordFailure(uint8_t status, const char *phase, uint32_t now) {
+  void recordFailure(uint8_t status, const char *phase, const char *operation,
+                     const char *cause, int32_t espError, uint32_t now) {
     ++consecutiveFailures;
     if (!haveError) {
       firstErrorStatus = status;
@@ -89,6 +95,9 @@ struct SensorDiagnostics {
     haveError = true;
     lastErrorStatus = status;
     lastErrorPhase = phase;
+    lastErrorOp = operation;
+    lastErrorCause = cause;
+    lastErrorEspErr = espError;
     lastErrorAt = now;
   }
 };

@@ -746,6 +746,9 @@ String diagnosticsJson() {
   text += ",\"lastErrorStatus\":"; text += sensor.haveError ? String(sensor.lastErrorStatus) : "null";
   text += ",\"lastErrorText\":\""; text += sensor.haveError ? aqua::sensorStatusText(sensor.lastErrorStatus) : ""; text += '"';
   text += ",\"lastErrorPhase\":\""; text += sensor.lastErrorPhase; text += '"';
+  text += ",\"lastOp\":\""; text += sensor.lastErrorOp; text += '"';
+  text += ",\"lastCause\":\""; text += sensor.lastErrorCause; text += '"';
+  text += ",\"lastEspErr\":"; text += sensor.haveError ? String(sensor.lastErrorEspErr) : "null";
   text += ",\"lastErrorAgeSec\":"; text += sensor.haveError ? String(static_cast<uint32_t>(millis() - sensor.lastErrorAt) / 1000) : "null";
   text += ",\"lastErrorSdaHigh\":"; text += !sensor.haveError ? "null" : sample.lastSdaHigh ? "true" : "false";
   text += ",\"lastErrorSclHigh\":"; text += !sensor.haveError ? "null" : sample.lastSclHigh ? "true" : "false";
@@ -1086,10 +1089,10 @@ void sendPeerState() {
   cJSON_DeleteItemFromObjectCaseSensitive(state, "transport");
   cJSON_AddItemToObject(state, "transport", transport);
   char *encoded = cJSON_PrintUnformatted(state);
-  if (!encoded) { cJSON_Delete(state); errorResponse(503, "Nincs elegendő memória az állapothoz."); return; }
+  cJSON_Delete(state);
+  if (!encoded) { errorResponse(503, "Nincs elegendő memória az állapothoz."); return; }
   sendJson(200, String(encoded));
   cJSON_free(encoded);
-  cJSON_Delete(state);
 }
 
 uint32_t cachedPeerRevision() { return havePeerState ? peerConfigRevision : 0; }

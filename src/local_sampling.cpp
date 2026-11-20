@@ -2,6 +2,7 @@
 
 #include <driver/gpio.h>
 #include <driver/i2c_master.h>
+#include <esp_err.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -22,7 +23,7 @@ constexpr int TransferTimeoutMs = 10;
 // each) and multiple 10 ms waits inside one synchronous short transfer.
 constexpr uint64_t TransferUs = 180000;
 constexpr uint64_t ReleaseUs = 60000;
-// Six transfers, cold-start/reset/command/conversion waits (231 ms),
+// Five transfers, cold-start/reset/command/conversion waits (231 ms),
 // GPIO and driver setup, and a separately reserved bus release.
 constexpr uint64_t AttemptUs = 1450000;
 
@@ -65,6 +66,7 @@ class Aht20 {
   Lines lines() const { return {gpio_get_level(sda) != 0, gpio_get_level(scl) != 0}; }
 
   bool initialize(uint64_t deadline) {
+    failure_ = {};
     if (!bus) {
       i2c_master_bus_config_t config = {};
       config.i2c_port = I2C_NUM_0;
@@ -73,7 +75,8 @@ class Aht20 {
       config.clk_source = I2C_CLK_SRC_DEFAULT;
       config.glitch_ignore_cnt = 7;
       config.flags.enable_internal_pullup = true;
-      if (i2c_new_master_bus(&config, &bus) != ESP_OK) return false;
+      const esp_err_t error = i2c_new_master_bus(&config, &bus);
+      if (error != ESP_OK) return fail("bus_create", "i2c", error);
     }
     if (!device) {
       i2c_device_config_t config = {};
@@ -81,32 +84,35 @@ class Aht20 {
       config.device_address = Address;
       config.scl_speed_hz = 100000;
       config.scl_wait_us = 1000;
-      if (i2c_master_bus_add_device(bus, &config, &device) != ESP_OK) return false;
+      const esp_err_t error = i2c_master_bus_add_device(bus, &config, &device);
+      if (error != ESP_OK) return fail("device_add", "i2c", error);
     }
 
     // Preserve the sensor's power-up/reset/calibration sequence. Only the
     // first initialization needs the power-up delay.
     if (!poweredUp) {
-      if (!wait(100, deadline)) return false;
+      if (!wait(100, deadline, "power_wait")) return false;
       poweredUp = true;
     }
     const uint8_t reset[] = {0xba};
     const uint8_t calibrate[] = {0xbe, 0x08, 0x00};
-    const uint8_t statusCommand[] = {0x71};
     uint8_t status = 0;
-    return write(reset, sizeof(reset), deadline) && wait(30, deadline) &&
-           write(calibrate, sizeof(calibrate), deadline) && wait(10, deadline) &&
-           write(statusCommand, sizeof(statusCommand), deadline) &&
-           receive(&status, 1, deadline) && status != 0xff && (status & CalibratedBit) != 0 &&
-           wait(10, deadline);
+    if (!write(reset, sizeof(reset), deadline, "soft_reset") || !wait(30, deadline, "reset_wait") ||
+        !write(calibrate, sizeof(calibrate), deadline, "calibrate") || !wait(10, deadline, "calibration_wait") ||
+        // AHT20 status 0x71 is the read-address byte, not a write command.
+        !receive(&status, 1, deadline, "status_read")) return false;
+    if (status == 0xff) return fail("status_check", "invalid_status");
+    if (!(status & CalibratedBit)) return fail("calibration_check", "uncalibrated");
+    return wait(10, deadline, "settle_wait");
   }
 
   uint8_t read(float &temperature, float &humidity, uint64_t deadline) const {
+    failure_ = {};
     const uint8_t trigger[] = {0xac, 0x33, 0x00};
     uint8_t data[7];
-    if (!write(trigger, sizeof(trigger), deadline)) return 2;
-    if (!wait(81, deadline) || !receive(data, sizeof(data), deadline)) return 3;
-    if (data[0] & BusyBit) return 1;
+    if (!write(trigger, sizeof(trigger), deadline, "read_trigger")) return 2;
+    if (!wait(81, deadline, "conversion_wait") || !receive(data, sizeof(data), deadline, "read_data")) return 3;
+    if (data[0] & BusyBit) { fail("busy_check", "busy"); return 1; }
 
     uint8_t crc = 0xff;
     for (unsigned byte = 0; byte < 6; ++byte) {
@@ -115,8 +121,8 @@ class Aht20 {
         crc = (crc & 0x80) ? (crc << 1) ^ 0x31 : crc << 1;
       }
     }
-    if (crc != data[6]) return 4;
-    if (!(data[0] & CalibratedBit)) return 3;
+    if (crc != data[6]) { fail("crc_check", "crc_error"); return 4; }
+    if (!(data[0] & CalibratedBit)) { fail("calibration_check", "uncalibrated"); return 3; }
 
     const uint32_t rawHumidity = (uint32_t(data[1]) << 12) | (uint32_t(data[2]) << 4) | (data[3] >> 4);
     const uint32_t rawTemperature = (uint32_t(data[3] & 0x0f) << 16) | (uint32_t(data[4]) << 8) | data[5];
@@ -124,6 +130,10 @@ class Aht20 {
     humidity = rawHumidity * (100.0f / 1048576);
     return 0;
   }
+
+  const char *errorOperation() const { return failure_.operation; }
+  const char *errorCause() const { return failure_.cause; }
+  int32_t errorCode() const { return failure_.espError; }
 
   void release() const {
     // On failure reset the controller FSM and attempt a finite bus clear
@@ -133,28 +143,40 @@ class Aht20 {
   }
 
  private:
-  bool wait(uint32_t ms, uint64_t deadline) const {
+  struct Failure { const char *operation = "", *cause = ""; int32_t espError = 0; };
+
+  bool fail(const char *operation, const char *cause, int32_t espError = 0) const {
+    failure_ = {operation, cause, espError};
+    return false;
+  }
+
+  bool wait(uint32_t ms, uint64_t deadline, const char *operation) const {
     const auto now = nowUs();
     const uint64_t duration = uint64_t(ms) * 1000;
-    if (!fits(now, deadline, duration)) return false;
+    if (!fits(now, deadline, duration)) return fail(operation, "deadline", ESP_ERR_TIMEOUT);
     waitUntil(now + duration);
-    return nowUs() < deadline;
+    return nowUs() < deadline || fail(operation, "deadline", ESP_ERR_TIMEOUT);
   }
 
-  bool write(const uint8_t *data, size_t size, uint64_t deadline) const {
-    return fits(nowUs(), deadline, TransferUs) &&
-           i2c_master_transmit(device, data, size, TransferTimeoutMs) == ESP_OK && nowUs() < deadline;
+  bool write(const uint8_t *data, size_t size, uint64_t deadline, const char *operation) const {
+    if (!fits(nowUs(), deadline, TransferUs)) return fail(operation, "deadline", ESP_ERR_TIMEOUT);
+    const esp_err_t error = i2c_master_transmit(device, data, size, TransferTimeoutMs);
+    if (error != ESP_OK) return fail(operation, "i2c", error);
+    return nowUs() < deadline || fail(operation, "deadline", ESP_ERR_TIMEOUT);
   }
 
-  bool receive(uint8_t *data, size_t size, uint64_t deadline) const {
-    return fits(nowUs(), deadline, TransferUs) &&
-           i2c_master_receive(device, data, size, TransferTimeoutMs) == ESP_OK && nowUs() < deadline;
+  bool receive(uint8_t *data, size_t size, uint64_t deadline, const char *operation) const {
+    if (!fits(nowUs(), deadline, TransferUs)) return fail(operation, "deadline", ESP_ERR_TIMEOUT);
+    const esp_err_t error = i2c_master_receive(device, data, size, TransferTimeoutMs);
+    if (error != ESP_OK) return fail(operation, "i2c", error);
+    return nowUs() < deadline || fail(operation, "deadline", ESP_ERR_TIMEOUT);
   }
 
   const gpio_num_t sda, scl;
   i2c_master_bus_handle_t bus = nullptr;
   i2c_master_dev_handle_t device = nullptr;
   bool poweredUp = false;
+  mutable Failure failure_;
 };
 
 void captureErrorLines(SensorSnapshot &state, Lines lines) {
@@ -180,7 +202,8 @@ bool attempt(Aht20 &sensor, SensorSnapshot &state, uint64_t deadline) {
       // Keep the probe result unknown and retain the original failure/lines.
     }
     state.diagnostics.recordInit(state.ready, state.ready ? 0 : InitFailed,
-                                  toMs(end - start), toMs(nowUs()));
+                                  toMs(end - start), toMs(nowUs()), sensor.errorOperation(),
+                                  sensor.errorCause(), sensor.errorCode());
     if (!state.ready) {
       sensor.release();
       return false;
@@ -191,14 +214,19 @@ bool attempt(Aht20 &sensor, SensorSnapshot &state, uint64_t deadline) {
   float temperature = NAN, humidity = NAN;
   uint8_t status = sensor.read(temperature, humidity, deadline);
   const auto end = nowUs();
-  if (status == 0 && end >= deadline) status = 3;
+  const bool late = status == 0 && end >= deadline;
+  if (late) status = 3;
   if (status == 0 && (!std::isfinite(temperature) || !std::isfinite(humidity) ||
       temperature < -40 || temperature > 85 || humidity < 0 || humidity > 100)) {
     status = InvalidSample;
+    // Numeric range failure is local validation, not an I2C transport error.
   }
   const bool good = (status == 0);
   if (!good) captureErrorLines(state, sensor.lines());
-  state.diagnostics.recordRead(good, status, toMs(end - start), toMs(end));
+  state.diagnostics.recordRead(good, status, toMs(end - start), toMs(end),
+                               good ? "" : late ? "read_complete" : status == InvalidSample ? "sample_range" : sensor.errorOperation(),
+                               good ? "" : late ? "deadline" : status == InvalidSample ? "invalid_sample" : sensor.errorCause(),
+                               good || status == InvalidSample ? 0 : late ? ESP_ERR_TIMEOUT : sensor.errorCode());
   state.ready = good;
   if (!good) {
     sensor.release();

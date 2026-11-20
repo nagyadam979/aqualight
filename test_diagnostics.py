@@ -29,18 +29,21 @@ int main() {
 
   // A bad packet, a failed reinitialization and then a successful init must
   // remain visibly failed until an actual measurement has succeeded.
-  sensor.recordRead(false, 4, 85, 11000);
+  sensor.recordRead(false, 4, 85, 11000, "crc_check", "crc_error", 0);
   assert(!sensor.ready && sensor.haveError && sensor.consecutiveFailures == 1);
   assert(sensor.readAttempts == 2 && sensor.readFailures == 1);
   assert(sensor.lastErrorStatus == 4 && sensor.lastErrorAt == 11000);
   assert(std::strcmp(sensor.lastErrorPhase, "read") == 0);
   assert(sensor.firstErrorStatus == 4 && sensor.firstErrorAt == 11000);
   assert(std::strcmp(sensor.firstErrorPhase, "read") == 0);
-  sensor.recordInit(false, 2, 210, 16000);
+  sensor.recordInit(false, 2, 210, 16000, "status_read", "i2c", -1);
   assert(!sensor.ready && sensor.consecutiveFailures == 2);
   assert(sensor.initAttempts == 2 && sensor.initFailures == 1);
   assert(sensor.lastErrorStatus == 2 && sensor.lastErrorAt == 16000);
   assert(std::strcmp(sensor.lastErrorPhase, "init") == 0);
+  assert(std::strcmp(sensor.lastErrorOp, "status_read") == 0);
+  assert(std::strcmp(sensor.lastErrorCause, "i2c") == 0);
+  assert(sensor.lastErrorEspErr == -1);
   assert(sensor.firstErrorStatus == 4 && sensor.firstErrorAt == 11000);
   assert(std::strcmp(sensor.firstErrorPhase, "read") == 0);
   sensor.recordInit(true, 0, 140, 21000);
@@ -58,6 +61,7 @@ int main() {
   assert(sensor.firstErrorStatus == 4 && sensor.firstErrorAt == 11000);
   assert(std::strcmp(sensor.firstErrorPhase, "read") == 0);
   assert(sensor.lastErrorAt == 16000 && std::strcmp(sensor.lastErrorPhase, "init") == 0);
+  assert(std::strcmp(sensor.lastErrorOp, "status_read") == 0);
   assert(sensor.lastReadMs == 79 && sensor.maxReadMs == 85);
   assert(sensor.initAttempts == 3 && sensor.initFailures == 1);
 
