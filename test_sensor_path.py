@@ -171,19 +171,19 @@ esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *c, i2c_master_bus_ha
 esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_device_config_t *c,
                                     i2c_master_dev_handle_t *device) {
   assert(bus == &fake.bus && c->dev_addr_length == I2C_ADDR_BIT_LEN_7);
-  assert(c->device_address == 0x38 && c->scl_speed_hz == 25000 && c->scl_wait_us == 1000);
+  assert(c->device_address == 0x38 && c->scl_speed_hz == 100000 && c->scl_wait_us == 0);
   *device = &fake.device;
   return take('A').result;
 }
 esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t *data, size_t n, int timeout) {
-  assert(device == &fake.device && timeout == 10);
+  assert(device == &fake.device && timeout == 50);
   if (data[0] == 0xac) fake.beforeTriggers.push_back(aqua::sampling::snapshot());
   const auto &call = take('W');
   assert(call.bytes.size() == n && std::equal(call.bytes.begin(), call.bytes.end(), data));
   return call.result;
 }
 esp_err_t i2c_master_receive(i2c_master_dev_handle_t device, uint8_t *data, size_t n, int timeout) {
-  assert(device == &fake.device && timeout == 10);
+  assert(device == &fake.device && timeout == 50);
   const auto &call = take('R');
   if (call.result == ESP_OK) {
     assert(call.bytes.size() == n);
@@ -195,7 +195,7 @@ esp_err_t i2c_master_receive(i2c_master_dev_handle_t device, uint8_t *data, size
   return call.result;
 }
 esp_err_t i2c_master_probe(i2c_master_bus_handle_t bus, uint16_t addr, int timeout) {
-  assert(bus == &fake.bus && addr == 0x38 && timeout == 10);
+  assert(bus == &fake.bus && addr == 0x38 && timeout == 50);
   // Pinned IDF C3 probe can crash in its ISR after a failed receive. No
   // diagnostic outcome may call it, including an init failure after a read.
   assert(false && "unsafe diagnostic I2C probe");
@@ -343,11 +343,11 @@ int main() {
   assert(statusReads == 2 && triggers == 1);
   assert(fake.snapshots[0].lastStatusByte == 0x18);
 
-  // Repeated real status polls reach each existing attempt deadline with no trigger.
-  // The first attempt allows 96 extra polls after its initial status; the warm retry 106.
+  // The 220 ms transfer admission guard and 10 ms poll interval bound the
+  // status polls within each unchanged attempt deadline.
   fake = {};
-  coldStart(); initBusyPolls(97); add('X', {}, ESP_ERR_NOT_FOUND);
-  initBusyPolls(107); add('X', {}, ESP_ERR_NOT_FOUND);
+  coldStart(); initBusyPolls(94); add('X', {}, ESP_ERR_NOT_FOUND);
+  initBusyPolls(103); add('X', {}, ESP_ERR_NOT_FOUND);
   run();
   unsigned stuckTriggers = 0, stuckStatusReads = 0;
   for (const auto &call : fake.calls) {
@@ -360,7 +360,7 @@ int main() {
   assert(std::string(stuckBusy.diagnostics.lastErrorCause) == "busy_timeout");
   assert(stuckBusy.lastStatusByte == 0x98 && stuckTriggers == 0);
   assert(stuckBusy.lastBusResetErr == ESP_ERR_NOT_FOUND && stuckBusy.lastBusResetMs == 1);
-  assert(stuckStatusReads == 204);
+  assert(stuckStatusReads == 197);
 
   // Bus release flips line levels; diagnostics retain the original failure.
   fake = {};

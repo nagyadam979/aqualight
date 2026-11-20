@@ -45,9 +45,10 @@ struct Socket {
 std::map<int, Socket> sockets;
 std::deque<int> pending;
 int nextFd = 100;
-size_t socketCalls = 0, movedBytes = 0;
+size_t socketCalls = 0, movedBytes = 0, acceptCalls = 0;
 void fakeClose(int fd) { sockets.at(fd).closed = true; }
 NetworkClient fakeAccept() {
+  ++acceptCalls;
   if (pending.empty()) return {};
   int fd = pending.front(); pending.pop_front(); return NetworkClient(fd);
 }
@@ -281,6 +282,32 @@ int main() {
   for (unsigned i = 1; i < 15; ++i) { now = 20000 + i * 1000; poll(server); assert(!sockets[slow].closed); }
   now = 35000; poll(server); assert(sockets[slow].closed);
 
+  // Four incomplete requests occupy every app slot. A fifth healthy request
+  // must remain pending instead of being accepted and immediately reset; the
+  // full server poll still observes a dead session and frees its slot.
+  now = 40000;
+  int occupied[4];
+  for (int &fd : occupied) {
+    fd = connectRequest("G"); poll(server);
+    assert(!sockets[fd].closed);
+  }
+  assert(pending.empty());
+  int queuedHealthy = connectRequest(get("/api/state"));
+  const size_t acceptsAtCapacity = acceptCalls;
+  const unsigned readsBeforeQueued = reads;
+  poll(server);
+  assert(acceptCalls == acceptsAtCapacity && pending.size() == 1);
+  assert(!sockets[queuedHealthy].closed && sockets[queuedHealthy].outgoing.empty());
+  fakeClose(occupied[0]);
+  poll(server); // Must process existing sessions even though all slots began full.
+  assert(acceptCalls == acceptsAtCapacity && pending.size() == 1);
+  poll(server); // The newly free slot now admits the queued GET.
+  finish(server, queuedHealthy);
+  assert(acceptCalls == acceptsAtCapacity + 1 && pending.empty());
+  assert(sockets[queuedHealthy].outgoing.find("200 OK") != std::string::npos);
+  assert(sockets[queuedHealthy].outgoing.find("{\"sensorOk\":true}") != std::string::npos);
+  assert(reads == readsBeforeQueued + 1);
+
   std::puts("PASS HTTP: production parsing/framing, query/forms/duplicates, delayed mutation, concurrent slow clients, short writes/EAGAIN/EINTR, bounded work and idle/absolute deadlines with rollover");
 }
 '''
@@ -296,3 +323,39 @@ with tempfile.TemporaryDirectory(prefix="aqualight-http-") as directory:
         str(cpp), str(ROOT / "src/bounded_web_server.cpp"), "-o", str(binary),
     ], check=True)
     subprocess.run([str(binary)], check=True)
+
+    # Negative control: restore accept-before-slot lookup and prove the new
+    # saturation assertion catches the old accept-then-drop behavior.
+    source = (ROOT / "src/bounded_web_server.cpp").read_text()
+    current_order = '''  Session *slot = nullptr;
+  for (auto &s : sessions_) if (!s.active) { slot = &s; break; }
+  if (slot) {
+    NetworkClient incoming = server_.accept();
+    if (incoming.fd() >= 0) {
+      slot->client = incoming; slot->client.setNoDelay(true); slot->active = true;
+      slot->started = slot->progress = millis();
+    }
+  }'''
+    old_order = '''  NetworkClient incoming = server_.accept();
+  if (incoming.fd() >= 0) {
+    Session *slot = nullptr;
+    for (auto &s : sessions_) if (!s.active) { slot = &s; break; }
+    if (!slot) incoming.stop();
+    else {
+      slot->client = incoming; slot->client.setNoDelay(true); slot->active = true;
+      slot->started = slot->progress = millis();
+    }
+  }'''
+    assert current_order in source
+    legacy_source = temp / "legacy_server.cpp"
+    legacy_source.write_text(source.replace(current_order, old_order, 1))
+    legacy_binary = temp / "legacy-check"
+    subprocess.run([
+        os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
+        "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+        "-I", str(ROOT / "test_http_support"), "-I", str(ROOT / "src"),
+        str(cpp), str(legacy_source), "-o", str(legacy_binary),
+    ], check=True)
+    legacy = subprocess.run([str(legacy_binary)], cwd=temp, capture_output=True, text=True)
+    assert legacy.returncode != 0 and "pending.size() == 1" in legacy.stderr
+    print("PASS HTTP negative control: old accept-before-slot order fails the saturated-session regression")

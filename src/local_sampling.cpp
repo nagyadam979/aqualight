@@ -19,11 +19,12 @@ constexpr uint8_t BusyBit = 0x80;
 constexpr uint8_t CalibratedBit = 0x08;
 constexpr uint8_t InitFailed = 253;
 constexpr uint8_t InvalidSample = 254;
-constexpr int TransferTimeoutMs = 10;
+constexpr int TransferTimeoutMs = 50;
 
-// The pinned C3 driver can perform up to two hardware bus clears (~51 ms
-// each) and multiple 10 ms waits inside one synchronous short transfer.
-constexpr uint64_t TransferUs = 180000;
+// Control setting matching the former Wire transport: 100 kHz, IDF's default
+// SCL wait, and a 50 ms transfer timeout. Reserve 220 ms before a transfer
+// for admission; this is a guard estimate, not a hard wall-clock bound.
+constexpr uint64_t TransferUs = 220000;
 constexpr uint64_t ReleaseUs = 60000;
 // Five nominal transfers; extra busy polls share the same absolute budget.
 // Cold-start/reset/command/conversion waits (231 ms), GPIO and driver setup,
@@ -85,10 +86,10 @@ class Aht20 {
       i2c_device_config_t config = {};
       config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
       config.device_address = Address;
-      // AHT20 permits slower SCL; leave more settling time on the sensor wiring.
-      // The longest transfer is 72 clocks (2.88 ms), below the 10 ms timeout.
-      config.scl_speed_hz = 25000;
-      config.scl_wait_us = 1000;
+      // Match the former Wire transport settings. Zero selects the IDF's
+      // default SCL wait on this target.
+      config.scl_speed_hz = 100000;
+      config.scl_wait_us = 0;
       const esp_err_t error = i2c_master_bus_add_device(bus, &config, &device);
       if (error != ESP_OK) return fail("device_add", "i2c", error);
     }

@@ -51,12 +51,11 @@ void BoundedWebServer::close(Session &s) {
 }
 
 void BoundedWebServer::handleClient() {
-  NetworkClient incoming = server_.accept();
-  if (incoming.fd() >= 0) {
-    Session *slot = nullptr;
-    for (auto &s : sessions_) if (!s.active) { slot = &s; break; }
-    if (!slot) incoming.stop();
-    else {
+  Session *slot = nullptr;
+  for (auto &s : sessions_) if (!s.active) { slot = &s; break; }
+  if (slot) {
+    NetworkClient incoming = server_.accept();
+    if (incoming.fd() >= 0) {
       slot->client = incoming; slot->client.setNoDelay(true); slot->active = true;
       slot->started = slot->progress = millis();
     }
