@@ -60,6 +60,7 @@ CHECKS = r'''
 #include <initializer_list>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 using aqua::sampling::Pins;
@@ -137,10 +138,10 @@ std::vector<uint8_t> measurementFrame(uint8_t status = 0x18, uint32_t rawT = 0x6
   return bytes;
 }
 void reading(uint8_t status = 0x18, uint32_t rawT = 0x60000, uint32_t rawH = 0xa0000,
-             bool badCrc = false, uint64_t readDuration = 1000) {
+             bool badCrc = false, uint64_t readDuration = 1000, int sda = 1, int scl = 1) {
   const auto bytes = measurementFrame(status, rawT, rawH, badCrc);
   add('W', {0xac, 0x33, 0x00});
-  fake.calls.push_back({'R', bytes, ESP_OK, readDuration, 1, badCrc ? 0 : 1});
+  fake.calls.push_back({'R', bytes, ESP_OK, readDuration, sda, scl});
 }
 void badInit() {
   add('W', {0xba}, ESP_FAIL, 1000, 0, 1);
@@ -247,29 +248,76 @@ int main() {
   checkGood(fake.snapshots[1], 2, 5083000);
   assert(fake.snapshots[0].lastStatusByte == 0x18 && fake.snapshots[0].lastBusResetErr == INT32_MIN);
 
-  // Keep the exact complete CRC-bad frame, but invalidate its freshness when
-  // the warm retry fails before another 7-byte receive.
+  // A CRC-bad frame with an idle bus retries the measurement directly. A
+  // valid retry makes the slot good without bus clear or sensor reset.
   fake = {};
   const auto corruptFrame = measurementFrame(0x1c, 0x60000, 0xa0000, true);
-  coldStart(); init(); reading(0x1c, 0x60000, 0xa0000, true); add('X'); badInit();
+  coldStart(); init(); reading(0x1c, 0x60000, 0xa0000, true); reading();
   run();
   const auto crcFailure = fake.snapshots[0];
-  assert(!crcFailure.okay && crcFailure.diagnostics.firstErrorStatus == 4);
-  assert(!crcFailure.rawFrameFresh && crcFailure.rawFrameSlotId == 1);
-  assert(std::equal(crcFailure.rawFrame, crcFailure.rawFrame + 7, corruptFrame.begin()));
+  const auto retriedGoodFrame = measurementFrame();
+  assert(crcFailure.okay && crcFailure.ready && crcFailure.sampled);
+  assert(crcFailure.validSlots == 1 && crcFailure.failedSlots == 0);
+  assert(crcFailure.diagnostics.firstErrorStatus == 4 && crcFailure.diagnostics.readFailures == 1);
+  assert(crcFailure.rawFrameFresh && crcFailure.rawFrameSlotId == 1);
+  assert(std::equal(crcFailure.rawFrame, crcFailure.rawFrame + 7, retriedGoodFrame.begin()));
+  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'X'; }) == 0);
 
-  // The warm retry's second CRC-bad frame is the one retained. A bus-reset
-  // failure after that complete receive must not invalidate this attempt.
+  // Two CRC-bad frames retain the second full frame and make no bus clear or
+  // soft-reset/init between measurements.
   fake = {};
   const auto secondCorruptFrame = measurementFrame(0x3c, 0x50000, 0x70000, true);
-  coldStart(); init(); reading(0x1c, 0x60000, 0xa0000, true); add('X');
-  init(); reading(0x3c, 0x50000, 0x70000, true); add('X', {}, ESP_ERR_INVALID_STATE);
+  coldStart(); init(); reading(0x1c, 0x60000, 0xa0000, true);
+  reading(0x3c, 0x50000, 0x70000, true);
   run();
-  const auto crcAndResetFailure = fake.snapshots[0];
-  assert(crcAndResetFailure.diagnostics.lastErrorStatus == 4);
-  assert(crcAndResetFailure.lastBusResetErr == ESP_ERR_INVALID_STATE);
-  assert(crcAndResetFailure.rawFrameFresh && crcAndResetFailure.rawFrameSlotId == 1);
-  assert(std::equal(crcAndResetFailure.rawFrame, crcAndResetFailure.rawFrame + 7, secondCorruptFrame.begin()));
+  const auto twoCrcFailures = fake.snapshots[0];
+  assert(!twoCrcFailures.okay && twoCrcFailures.ready);
+  assert(twoCrcFailures.failedSlots == 1);
+  assert(twoCrcFailures.diagnostics.lastErrorStatus == 4);
+  assert(twoCrcFailures.rawFrameFresh && twoCrcFailures.rawFrameSlotId == 1);
+  assert(std::equal(twoCrcFailures.rawFrame, twoCrcFailures.rawFrame + 7, secondCorruptFrame.begin()));
+  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'X'; }) == 0);
+  unsigned crcWarmResets = 0, crcWarmCalibrates = 0, crcTriggers = 0;
+  for (size_t i = 0; i < fake.calls.size(); ++i) {
+    if (i > 4 && fake.calls[i].kind == 'W' && fake.calls[i].bytes == std::vector<uint8_t>{0xba}) ++crcWarmResets;
+    if (i > 4 && fake.calls[i].kind == 'W' && fake.calls[i].bytes == std::vector<uint8_t>{0xbe, 0x08, 0x00}) ++crcWarmCalibrates;
+    if (fake.calls[i].kind == 'W' && fake.calls[i].bytes == std::vector<uint8_t>{0xac, 0x33, 0x00}) ++crcTriggers;
+  }
+  assert(crcWarmResets == 0 && crcWarmCalibrates == 0 && crcTriggers == 2);
+
+  // A complete CRC-bad receive remains fresh even when recovery after a low
+  // line fails. Exercise SDA-low and SCL-low independently.
+  for (int lowLine = 0; lowLine < 2; ++lowLine) {
+    fake = {};
+    const int sda = lowLine == 0 ? 0 : 1;
+    const int scl = lowLine == 0 ? 1 : 0;
+    const auto retainedFrame = measurementFrame(0x3c, 0x50000, 0x70000, true);
+    coldStart(); init();
+    reading(0x1c, 0x60000, 0xa0000, true, 1000, sda, scl);
+    add('X', {}, ESP_ERR_INVALID_STATE);
+    init();
+    reading(0x3c, 0x50000, 0x70000, true, 1000, sda, scl);
+    add('X', {}, ESP_ERR_INVALID_STATE);
+    run();
+    const auto retainedCrcFrame = fake.snapshots[0];
+    assert(!retainedCrcFrame.okay && !retainedCrcFrame.ready);
+    assert(retainedCrcFrame.diagnostics.lastErrorStatus == 4);
+    assert(retainedCrcFrame.lastBusResetErr == ESP_ERR_INVALID_STATE);
+    assert(retainedCrcFrame.rawFrameFresh && retainedCrcFrame.rawFrameSlotId == 1);
+    assert(std::equal(retainedCrcFrame.rawFrame, retainedCrcFrame.rawFrame + 7, retainedFrame.begin()));
+    assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'X'; }) == 2);
+  }
+
+  // CRC failure with a low bus line keeps the established recovery path.
+  fake = {};
+  coldStart(); init(); reading(0x1c, 0x60000, 0xa0000, true, 1000, 1, 0); add('X');
+  init(); reading();
+  run();
+  assert(fake.snapshots[0].okay && fake.snapshots[0].validSlots == 1);
+  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'X'; }) == 1);
+  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) {
+    return call.kind == 'W' && call.bytes == std::vector<uint8_t>{0xba};
+  }) == 2);
 
   // A receive that fails after writing a partial prefix must not replace the
   // previous frame; its old slot ID remains available with freshness cleared.
@@ -335,7 +383,7 @@ int main() {
 
   // A subsequent init failure uses its own status and preserves the first CRC error and line pair.
   fake = {};
-  coldStart(); init(); reading(0x18, 0x60000, 0xa0000, true); add('X'); badInit();
+  coldStart(); init(); reading(0x18, 0x60000, 0xa0000, true, 1000, 1, 0); add('X'); badInit();
   init(); reading();
   run(2);
   const auto failedRead = fake.snapshots[0];
@@ -381,6 +429,7 @@ int main() {
   assert(!invalid.okay && invalid.failedSlots == 1 && invalid.diagnostics.readFailures == 2);
   assert(invalid.diagnostics.firstErrorStatus == 254 && invalid.diagnostics.lastErrorStatus == 3);
   assert(std::string(aqua::sensorStatusText(invalid.diagnostics.firstErrorStatus)) == "invalid_sample");
+  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'X'; }) == 2);
 
   // Preserve a low-level receive error and local busy/calibration causes separately.
   fake = {};

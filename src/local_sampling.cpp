@@ -266,16 +266,25 @@ bool attempt(Aht20 &sensor, SensorSnapshot &state, uint64_t deadline) {
     // Numeric range failure is local validation, not an I2C transport error.
   }
   const bool good = (status == 0);
-  if (!good) captureErrorLines(state, sensor.lines());
+  const Lines errorLines = good ? Lines{} : sensor.lines();
+  const bool crcOnly = status == 4 && sensor.lastFrameReceived() &&
+      std::strcmp(sensor.errorCause(), "crc_error") == 0 && sensor.errorCode() == ESP_OK &&
+      errorLines.sda && errorLines.scl;
+  if (!good) captureErrorLines(state, errorLines);
   state.diagnostics.recordRead(good, status, toMs(end - start), toMs(end),
                                good ? "" : late ? "read_complete" : status == InvalidSample ? "sample_range" : sensor.errorOperation(),
                                good ? "" : late ? "deadline" : status == InvalidSample ? "invalid_sample" : sensor.errorCause(),
                                good || status == InvalidSample ? 0 : late ? ESP_ERR_TIMEOUT : sensor.errorCode());
-  state.ready = good;
+  // A complete CRC-bad frame is a data-integrity failure, not an I2C
+  // transport failure. Keep the initialized sensor and request a new sample
+  // directly; only do this when both bus lines are idle after the receive.
+  state.ready = good || crcOnly;
   if (!good) {
-    const auto released = sensor.release();
-    state.lastBusResetErr = released.error;
-    state.lastBusResetMs = released.durationMs;
+    if (!crcOnly) {
+      const auto released = sensor.release();
+      state.lastBusResetErr = released.error;
+      state.lastBusResetMs = released.durationMs;
+    }
     return false;
   }
   state.sampleAt = toMs(end);
