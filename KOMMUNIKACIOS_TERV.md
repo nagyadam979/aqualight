@@ -16,6 +16,8 @@ Mindkét lámpa önállóan vezérli a saját világítását és méri a saját
 
 A november 20-i, tartós BLE-eltűnést és elmaradt reggeli világítást külön [incidensjelentés](docs/INCIDENS-2026-11-20.md) rögzíti. Az 1.4.3 a szalagon OTA-n telepítve; a leállt BLE-hirdetés újrapróbálását és a bontási diagnosztikát javítja. Az ismételt OTA és a mesh-idővel történő AUTO-folytatás igazolt. Az éjszakai hiba oka továbbra sem bizonyított.
 
+A közvetlen Mac-es BLE-vizsgálat november 20-án mindkét eszközön reprodukált néma válaszokat. Explicit értesítési újrafeliratkozás után 13-13 teljes állapotlekérés sikerült egy-egy körülbelül 68 másodperces kapcsolaton. Elkészült a kizárólag olvasási `tools/ble_status.swift` segéd; a telefonos oldal 4. kiadása friss feliratkozást és a firmware keretéhez igazított klienshatáridőt ad. Ez nem igazol tartós stabilitást. A terrárium HTTP-válaszhiánya és többórás szenzorkiesése szintén nyitott; firmware-frissítés ebben a vizsgálatban nem történt.
+
 A jelenlegi üzemi rendszer a terrárium Wi-Fi-s webfelületét és a két board közötti ESP-NOW kapcsolatot használja. Az 1.4.0-ban a BLE-kezelés is ebben az üzemi firmware-ben fut; a külön BLE-only pilot regressziós alap marad.
 
 Az 1.3.4 forrásában mindkét üzemi profil ugyanazt a működő AUTO szabályt használja. Az `aqualight_compat` név visszafelé kompatibilis alias; nincs eltérő automata működése. A fordítás és a tényleges telepítés külön ellenőrzési lépés.

@@ -20,7 +20,8 @@
       this.now = options.now || (() => Date.now());
       this.setTimer = options.setTimer || ((callback, delay) => setTimeout(callback, delay));
       this.clearTimer = options.clearTimer || (timer => clearTimeout(timer));
-      this.timeoutMs = options.timeoutMs || 20000;
+      this.queueTimeoutMs = options.queueTimeoutMs === undefined ? 20000 : options.queueTimeoutMs;
+      this.timeoutMs = options.timeoutMs === undefined ? 60000 : options.timeoutMs;
       this.writePauseMs = options.writePauseMs === undefined ? 5 : options.writePauseMs;
       this.device = this.rx = this.tx = this.info = null;
       this.connected = false;
@@ -56,8 +57,9 @@
       this.clearCharacteristics();
       this.device = null;
       const jobs = this.queue.splice(0);
-      if (this.active) { jobs.unshift(this.active.job); this.active = null; }
-      for (const job of jobs) { this.clearTimer(job.timer); job.reject(error); }
+      const active = this.active;
+      if (active) { jobs.unshift(active.job); this.active = null; this.clearTimer(active.timer); }
+      for (const job of jobs) { this.clearTimer(job.queueTimer); job.reject(error); }
       if (device && device.gatt && device.gatt.connected) device.gatt.disconnect();
       this.state(state, error);
     }
@@ -89,9 +91,6 @@
           const rx = await service.getCharacteristic(UUIDS.rx); current();
           const infoCharacteristic = await service.getCharacteristic(UUIDS.info); current();
           if (typeof rx.writeValueWithResponse !== 'function') throw new Error('A böngésző nem támogatja a visszaigazolt Bluetooth-írást.');
-          this.tx = tx; this.rx = rx;
-          tx.addEventListener('characteristicvaluechanged', this.onNotification);
-          await tx.startNotifications(); current();
           // Protected INFO read triggers Android's authenticated pairing flow.
           const value = await infoCharacteristic.readValue(); current();
           const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
@@ -104,6 +103,13 @@
             throw new Error('A vezérlő Bluetooth-protokollja nem támogatott.');
           if (expectedChannels !== undefined && info.channels !== expectedChannels)
             throw new Error('Másik vezérlőt választottál. Ehhez az oldalhoz ' + (expectedChannels === 1 ? 'az egycsatornás led-szallag' : 'a kétcsatornás terrárium') + ' szükséges.');
+          this.tx = tx; this.rx = rx;
+          tx.addEventListener('characteristicvaluechanged', this.onNotification);
+          // Establish a browser notification session before stopping it: a
+          // bare stop may be a no-op. Re-arm only after authenticated INFO.
+          await tx.startNotifications(); current();
+          await tx.stopNotifications(); current();
+          await tx.startNotifications(); current();
           this.info = Object.freeze({...info, maxFrame});
           this.nextId = 1;
           this.connected = true; this.connecting = false;
@@ -132,15 +138,14 @@
       if (bytes.length > this.info.requestLimit) return Promise.reject(new Error('A parancs túl hosszú a Bluetooth-kapcsolathoz.'));
       if (this.queue.length + (this.active ? 1 : 0) >= 4) return Promise.reject(new Error('A vezérlő még az előző műveleteket végzi.'));
       return new Promise((resolve, reject) => {
-        const job = {bytes, resolve, reject, deadline: this.now() + this.timeoutMs};
-        job.timer = this.setTimer(() => {
-          const error = new Error('A vezérlő nem válaszolt időben. A végrehajtás még nem igazolt; nincs automatikus újraküldés.');
-          if (this.active && this.active.job === job) this.failSession(error);
-          else {
-            const index = this.queue.indexOf(job);
-            if (index >= 0) { this.queue.splice(index, 1); job.reject(error); }
+        const job = {bytes, resolve, reject, queueDeadline: this.now() + this.queueTimeoutMs};
+        job.queueTimer = this.setTimer(() => {
+          const index = this.queue.indexOf(job);
+          if (index >= 0) {
+            this.queue.splice(index, 1);
+            job.reject(new Error('A parancs túl sokáig várt a sorban.'));
           }
-        }, this.timeoutMs);
+        }, this.queueTimeoutMs);
         this.queue.push(job); this.pump();
       });
     }
@@ -152,10 +157,18 @@
         return;
       }
       const job = this.queue.shift();
-      if (this.now() >= job.deadline) { this.clearTimer(job.timer); job.reject(new Error('A parancs várakozás közben lejárt.')); this.pump(); return; }
+      this.clearTimer(job.queueTimer);
+      if (this.now() >= job.queueDeadline) {
+        job.reject(new Error('A parancs túl sokáig várt a sorban.'));
+        this.pump();
+        return;
+      }
       const active = {job, id: this.nextId++, received: 0, total: 0, buffer: null, sending: true, reply: null};
       this.active = active;
       const generation = this.generation;
+      active.timer = this.setTimer(() => {
+        if (this.active === active) this.failSession(new Error('A vezérlő nem válaszolt időben. A végrehajtás nem igazolt; nincs automatikus újraküldés.'));
+      }, this.timeoutMs);
       (async () => {
         try {
           const chunkSize = this.info.maxFrame - HEADER;
@@ -210,7 +223,7 @@
 
     finish(active) {
       if (this.active !== active) return;
-      this.clearTimer(active.job.timer); this.active = null;
+      this.clearTimer(active.timer); this.active = null;
       const reply = active.reply;
       if (reply.status < 200 || reply.status >= 300 || reply.body.ok === false) active.job.reject(new Error(reply.body.error || 'A művelet nem sikerült.'));
       else active.job.resolve(reply.body);

@@ -20,9 +20,14 @@ class Clock {
   }
   clear(id) { this.timers.delete(id); }
   async advance(ms) {
-    this.time += ms;
-    for (const [id, timer] of [...this.timers]) if (timer.at <= this.time) { this.timers.delete(id); timer.callback(); }
-    await flush();
+    const end = this.time + ms;
+    while (true) {
+      let next = null;
+      for (const [id, timer] of this.timers) if (timer.at <= end && (!next || timer.at < next.timer.at)) next = {id, timer};
+      if (!next) break;
+      this.time = next.timer.at; this.timers.delete(next.id); next.timer.callback(); await flush();
+    }
+    this.time = end; await flush();
   }
 }
 
@@ -39,7 +44,20 @@ function withOffset(bytes) {
 
 class Characteristic extends EventTarget {
   constructor(owner, kind) { super(); this.owner = owner; this.kind = kind; this.value = null; }
-  async startNotifications() { this.owner.order.push('notifications'); return this; }
+  async stopNotifications() {
+    this.owner.order.push('stop');
+    assert.equal(this.owner.transport.connected, false, 'connected stays false during unsubscribe');
+    if (this.owner.stopError) throw new Error('stop failed');
+    if (this.owner.notificationsActive) this.owner.notificationsActive = false;
+    return this;
+  }
+  async startNotifications() {
+    this.owner.order.push('start');
+    assert.equal(this.owner.transport.connected, false, 'connected stays false during subscription setup');
+    if (this.owner.startError) throw new Error('start failed');
+    if (!this.owner.notificationsActive) { this.owner.notificationsActive = true; this.owner.notificationEpoch++; }
+    return this;
+  }
   async readValue() {
     this.owner.order.push('info');
     if (this.owner.authenticationError) throw new Error('Authentication failed');
@@ -62,7 +80,7 @@ class Characteristic extends EventTarget {
     if (owner.receiving.received === total) {
       const request = JSON.parse(new TextDecoder().decode(owner.receiving.bytes));
       owner.requests.push({id, request}); owner.receiving = null;
-      if (owner.autoReply) owner.reply(id, owner.replyBody);
+      if (owner.autoReply || owner.delayedReply) (owner.delayedReply || owner.reply)(id, owner.replyBody);
     }
     owner.writesInFlight--;
   }
@@ -91,11 +109,12 @@ class Device extends EventTarget {
   }
 }
 
-function fixture(info = {}) {
+function fixture(info = {}, transportOptions = {}) {
   const owner = {
     info: {protocol: 1, maxFrame: 180, requestLimit: 2048, responseLimit: 6144, channels: 2, version: '1.4.0-ble', ...info},
     order: [], discoveries: [], choices: [], frames: [], requests: [], receiving: null, writesInFlight: 0, connections: 0,
-    autoReply: true, authenticationError: false,
+    autoReply: true, authenticationError: false, stopError: false, startError: false, delayedReply: null,
+    notificationsActive: true, notificationEpoch: 0,
     replyBody: {status: 200, body: {ok: true, label: 'Pára: őűá · terrárium'}}
   };
   owner.device = new Device(owner);
@@ -103,10 +122,19 @@ function fixture(info = {}) {
     const bytes = new TextEncoder().encode(JSON.stringify(envelope)), size = (owner.info.maxFrame || 20) - 10;
     for (let offset = 0; offset < bytes.length; offset += size) tx.notify(frame(id, offset, bytes.length, bytes.subarray(offset, offset + size)));
   };
+  owner.replyOver = (id, envelope, duration, tx = owner.currentTx) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(envelope)), size = (owner.info.maxFrame || 20) - 10;
+    const chunks = Math.ceil(bytes.length / size), pause = duration / chunks;
+    for (let i = 0; i < chunks; i++) {
+      const offset = i * size, chunk = bytes.subarray(offset, Math.min(offset + size, bytes.length));
+      clock.set(() => tx.notify(frame(id, offset, bytes.length, chunk)), pause * (i + 1));
+    }
+  };
   const clock = new Clock();
   const bluetooth = {requestDevice: async options => { owner.choices.push(options); return owner.device; }};
   const transport = new BleTransport({bluetooth, secureContext: true, now: () => clock.time,
-    setTimer: (callback, delay) => clock.set(callback, delay), clearTimer: id => clock.clear(id)});
+    setTimer: (callback, delay) => clock.set(callback, delay), clearTimer: id => clock.clear(id), ...transportOptions});
+  owner.transport = transport;
   return {owner, clock, transport};
 }
 
@@ -120,13 +148,15 @@ async function protocolTests() {
     await assert.rejects(transport.request('/api/time', {epoch: '1793100000'}), /Előbb csatlakozz/);
     await transport.connect(channels);
     assert.equal(transport.info.channels, channels);
+    assert.deepEqual(owner.order, ['info', 'info', 'start', 'stop', 'start']);
+    assert.equal(owner.notificationEpoch, 1, 'START alone reuses active context; STOP then START creates a fresh one');
     transport.disconnect();
   }
   for (const maxFrame of [20, 180, undefined]) {
     const {owner, transport} = fixture({maxFrame});
     await transport.connect();
     assert.deepEqual(owner.choices[0], {filters: [{services: [UUIDS.service]}]});
-    assert.deepEqual(owner.order, ['notifications', 'info']);
+    assert.deepEqual(owner.order, ['info', 'start', 'stop', 'start']);
     assert.equal(transport.info.maxFrame, maxFrame || 20);
     const program = '0,0;60,1;120,5;240,8;360,15;480,30;600,50;720,65;840,70;960,60;1080,45;1200,30;1300,20;1350,10;1400,1;1439,0';
     const reply = await transport.request('/api/program', {warmPoints: program, coolPoints: program});
@@ -153,6 +183,16 @@ async function protocolTests() {
   await assert.rejects(auth.transport.connect(), /párosítás nem sikerült/);
   assert.equal(auth.transport.connected, false); assert.equal(auth.owner.frames.length, 0);
   assert.equal(auth.owner.device.gatt.connected, false);
+  const stopBeforeActive = fixture(); stopBeforeActive.owner.notificationsActive = false;
+  const inactiveTx = new Characteristic(stopBeforeActive.owner, 'tx');
+  await inactiveTx.stopNotifications();
+  assert.equal(stopBeforeActive.owner.notificationsActive, false, 'STOP without active context is a no-op');
+  for (const failure of ['stopError', 'startError']) {
+    const subscription = fixture(); subscription.owner[failure] = true;
+    await assert.rejects(subscription.transport.connect(), /párosítás nem sikerült/);
+    assert.equal(subscription.transport.connected, false);
+    assert.deepEqual(subscription.owner.order, failure === 'stopError' ? ['info', 'start', 'stop'] : ['info', 'start']);
+  }
   for (const info of [{protocol: 2}, {maxFrame: 181}, {requestLimit: 65535}, {responseLimit: 65535}]) {
     const invalid = fixture(info); await assert.rejects(invalid.transport.connect(), /nem támogatott/);
     assert.equal(invalid.transport.connected, false);
@@ -170,6 +210,7 @@ async function protocolTests() {
   const oldTx = stale.owner.currentTx;
   stale.transport.disconnect(); await stale.transport.connect();
   assert.equal(stale.owner.connections, 2); assert.equal(stale.owner.discoveries.length, 6);
+  assert.equal(stale.owner.notificationEpoch, 2, 'Reconnect refreshes a persisted active notification context');
   const afterReconnect = stale.transport.request('/api/state'); await flush();
   const oldBytes = new TextEncoder().encode(JSON.stringify({status: 200, body: {ok: true, stale: true}}));
   oldTx.value = withOffset(frame(1, 0, oldBytes.length, oldBytes));
@@ -179,15 +220,49 @@ async function protocolTests() {
 
   const timeout = fixture(); await timeout.transport.connect(); timeout.owner.autoReply = false;
   const mutation = timeout.transport.request('/api/mode', {mode: 'off'});
+  const mutationOutcome = mutation.then(() => null, error => error);
   const queued = timeout.transport.request('/api/state');
-  const settled = Promise.allSettled([mutation, queued]);
+  let queuedDone = false; queued.catch(() => { queuedDone = true; });
   await flush(); assert.equal(timeout.owner.requests.length, 1);
-  assert.ok(timeout.clock.delays.includes(20000));
+  assert.ok(timeout.clock.delays.includes(20000)); assert.ok(timeout.clock.delays.includes(60000));
   await timeout.clock.advance(20001);
-  assert.ok((await settled).every(result => result.status === 'rejected'));
+  assert.equal(queuedDone, true); assert.equal(timeout.transport.connected, true, 'queue expiry must not abort active request');
+  await timeout.clock.advance(39999);
+  assert.match((await mutationOutcome).message, /nem válaszolt időben/);
   assert.equal(timeout.transport.connected, false);
   await timeout.transport.connect();
   assert.equal(timeout.owner.requests.length, 1, 'Reconnect must never replay a mutation');
+
+  const budget = fixture({}, {queueTimeoutMs: 90000, timeoutMs: 60000});
+  await budget.transport.connect(); budget.owner.autoReply = false;
+  const predecessor = budget.transport.request('/api/state');
+  const follower = budget.transport.request('/api/state');
+  await flush(); await budget.clock.advance(50000); budget.owner.reply(1); await predecessor; await flush();
+  await budget.clock.advance(59000);
+  budget.owner.reply(2); await follower;
+  assert.deepEqual(budget.owner.requests.map(x => x.id), [1, 2]);
+  assert.equal(budget.transport.connected, true, 'queued delay must not consume active timeout budget');
+
+  const throttled = fixture({}, {queueTimeoutMs: 20000});
+  await throttled.transport.connect(); throttled.owner.autoReply = false;
+  const head = throttled.transport.request('/api/state');
+  const expiredMutation = throttled.transport.request('/api/manual', {warm: '22', cool: '18'});
+  const expiredResult = assert.rejects(expiredMutation, /várt a sorban/);
+  await flush(); throttled.clock.time += 20001; // Simulate a background-tab timer that did not fire.
+  throttled.owner.reply(1); await head; await expiredResult;
+  assert.deepEqual(throttled.owner.requests.map(x => x.id), [1], 'expired queued mutation must never be sent');
+  assert.equal(throttled.transport.connected, true);
+
+  const slow = fixture({maxFrame: 20}); await slow.transport.connect(); slow.owner.autoReply = false;
+  const prefix = JSON.stringify({status: 200, body: {ok: true, data: ''}});
+  const longReply = {status: 200, body: {ok: true, data: 'x'.repeat(5546 - Buffer.byteLength(prefix))}};
+  assert.equal(Buffer.byteLength(JSON.stringify(longReply)), 5546);
+  slow.owner.delayedReply = id => slow.owner.replyOver(id, longReply, 25000);
+  const slowRequest = slow.transport.request('/api/state'); await flush();
+  await slow.clock.advance(25000);
+  assert.equal((await slowRequest).data.length, longReply.body.data.length);
+  assert.equal(slow.owner.requests.length, 1);
+  assert.ok(slow.owner.currentTx); assert.equal(slow.transport.connected, true);
 
   const disconnected = fixture(); await disconnected.transport.connect(); disconnected.owner.autoReply = false;
   const inFlight = disconnected.transport.request('/api/manual', {warm: '23', cool: '18'});
@@ -271,4 +346,10 @@ async function exportTests() {
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 }
 
-(async () => { await protocolTests(); await exportTests(); })().catch(error => { console.error(error); process.exitCode = 1; });
+let suiteCompleted = false;
+process.on('beforeExit', () => {
+  if (!suiteCompleted) { console.error('FAIL BLE tests ended with an unresolved test promise'); process.exitCode = 1; }
+});
+(async () => { await protocolTests(); await exportTests(); })()
+  .catch(error => { console.error(error); process.exitCode = 1; })
+  .finally(() => { suiteCompleted = true; });

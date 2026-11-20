@@ -25,6 +25,8 @@ Az 1.4.0 USB-n a terráriumra került. A normál firmware-ben a BLE a Wi-Fi/webf
 
 Android Chrome-ban a **Csatlakozás** gomb nyitja az eszközválasztót. A rendszer a meglévő hatjegyű párosítási PIN-t kéri, amely a helyi `.ota-credentials-ble.json` fájlban van. A PIN nincs az oldalban. Kapcsolódáskor a felület ellenőrzi a csatornaszámot, állapotot olvas, majd beállítja a telefon idejét. Kézi fényerő, OFF/AUTO mód, napi görbe és élő mérések kezelhetők; egyszerre egy telefon kapcsolódhat. Rossz célboardnál nem küld időt vagy módosítást. A két oldal első betöltés után offline is gyorsítótárazható.
 
+A november 20-i **4. webes kiadás** a védett INFO-ellenőrzés után újra létrehozza az értesítési feliratkozást. A sorban várakozás kerete 20 másodperc, az elindított kérés külön 60 másodpercet kap; lejárt parancsot nem küld újra. Ez külön klienskiadás, nem firmware-frissítés. A Mac-en reprodukált néma válaszhoz ellenőrzött helyreállítási lépést ad; a telefonos és hosszú távú stabilitás még vizsgálandó.
+
 A BLE memóriáját egy kapcsolatra korlátoztuk; a nem használt central/observer szerepek nem futnak. Az automatikus felhős **firmware-kereső** a BLE-s üzemi profilokon nem indul, hogy maradjon memória a kezelésre. Az USB és a helyi ArduinoOTA megmarad. Ez nem a később tervezett mérésfeltöltés.
 
 A hardver USB-n és LAN-on `bleReady` állapotot jelez. A november 19-i sikertelen Mac-es keresés után november 20-án a natív CoreBluetooth-keresés és mindkét vezérlő közvetlen, védett állapotolvasása is sikerült. A gyors telefonos bontás és az éjszakai kiesés oka továbbra is nyitott; a rövid sikeres próbák nem bizonyítanak tartós stabilitást. [Aktuális vizsgálat](docs/INCIDENS-2026-11-20.md) · [Korábbi telepítés](docs/TELEPITES-1.4.0.md).
