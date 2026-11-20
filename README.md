@@ -27,7 +27,18 @@ Android Chrome-ban a **Csatlakozás** gomb nyitja az eszközválasztót. A rends
 
 A BLE memóriáját egy kapcsolatra korlátoztuk; a nem használt central/observer szerepek nem futnak. Az automatikus felhős **firmware-kereső** a BLE-s üzemi profilokon nem indul, hogy maradjon memória a kezelésre. Az USB és a helyi ArduinoOTA megmarad. Ez nem a később tervezett mérésfeltöltés.
 
-A hardver USB-n és LAN-on `bleReady` állapotot jelez. A felhasználó visszaigazolta, hogy a terrárium BLE-kezelése telefonról működik. A Mac Bluetooth-keresője ebben a környezetben nem indult el. [Telepítési és ellenőrzési eredmények](docs/TELEPITES-1.4.0.md).
+A hardver USB-n és LAN-on `bleReady` állapotot jelez. A november 19-i sikertelen Mac-es keresés után november 20-án a natív CoreBluetooth-keresés és mindkét vezérlő közvetlen, védett állapotolvasása is sikerült. A gyors telefonos bontás és az éjszakai kiesés oka továbbra is nyitott; a rövid sikeres próbák nem bizonyítanak tartós stabilitást. [Aktuális vizsgálat](docs/INCIDENS-2026-11-20.md) · [Korábbi telepítés](docs/TELEPITES-1.4.0.md).
+
+Közvetlen, csak olvasási Mac-es BLE-diagnosztika a repository gyökeréből:
+
+```sh
+swiftc -module-cache-path /tmp/aqualight-swift-module-cache tools/ble_status.swift -o /tmp/aqualight-ble-status
+/tmp/aqualight-ble-status --channels 2 --samples 13 --interval 5 --output diagnostics/mac-terrarium.json
+```
+
+A `--channels 1` a szalagot választja. Az eszköznév mellett a védett INFO csatornaszámát is ellenőrzi. Egy kapcsolaton, sorban kér állapotot; a minták között megadott szünet az előző válasz befejezésétől számít. Alapérték egy minta, több mintánál öt másodperc szünet. A keresés/párosítás 45 másodperces, minden GET külön 60 másodperces határidőt kap. Ez natív diagnosztikai kliens, nem a telefonos böngésző időzítésének másolata. A Mac párosítási kérésénél a meglévő PIN szükséges; a program nem olvassa és nem naplózza azt. A telefonos oldalak bezárásával legyen szabad az eszköz egyetlen kapcsolati helye. Az ágens futtatókörnyezetében a rádió eléréséhez sandbox-engedély szükséges lehet; a Wi-Fi-t nem kell átállítani.
+
+Kizárólag GET `/api/state` megy át, nincs automatikus újraküldés vagy beállításmódosítás. A teljes válaszok az ignorált `diagnostics/` alatt, `0600` jogosultsággal maradnak; a további minták `-002.json`, `-003.json` utótagot kapnak. Meglevő fájlt nem ír felül. A váratlan bontás, hibás keretsorrend vagy határidő túllépése megszakítja a próbát.
 
 ## A terrárium fővezérlője
 
