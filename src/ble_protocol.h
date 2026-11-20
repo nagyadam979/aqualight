@@ -14,6 +14,8 @@ struct Counters {
   uint32_t requests = 0, assemblyTimeouts = 0, applicationTimeouts = 0;
   uint32_t txFrames = 0, txRejected = 0, responseTimeouts = 0;
   uint32_t rxQueueDrops = 0, rxStale = 0, connections = 0, disconnects = 0;
+  uint32_t advertisingRestartAttempts = 0, advertisingRestartFailures = 0;
+  int32_t lastDisconnectReason = -1;  // No disconnect observed yet.
 };
 struct Frame { uint8_t data[FRAME_LIMIT] = {}; size_t length = 0; };
 inline uint16_t read16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (uint16_t(p[1]) << 8)); }

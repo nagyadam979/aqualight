@@ -272,9 +272,12 @@ state_test.__globals__["FIXTURE"] = r'''
 namespace blelink {
 bool ready() { return true; }
 bool connected() { return false; }
+bool advertising() { return true; }
 Counters counters() {
   Counters value;
   value.rxFrames = value.txFrames = value.rxInvalid = value.rxQueueDrops = value.responseTimeouts = UINT32_MAX;
+  value.connections = value.disconnects = value.advertisingRestartAttempts = value.advertisingRestartFailures = UINT32_MAX;
+  value.lastDisconnectReason = INT32_MIN;
   return value;
 }
 }

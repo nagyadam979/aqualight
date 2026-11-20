@@ -15,6 +15,7 @@ namespace blelink {
 namespace {
 constexpr uint16_t NO_HANDLE = 0xffff;
 constexpr uint32_t PAIRING_MS = 45000;
+constexpr uint32_t ADVERTISING_RETRY_MS = 5000;
 struct Incoming { uint32_t generation, at; uint16_t length; uint8_t data[FRAME_LIMIT]; };
 Protocol protocol;
 QueueHandle_t queue = nullptr;
@@ -28,6 +29,8 @@ std::atomic<uint32_t> connectedAt{0};
 std::atomic<uint16_t> handle{NO_HANDLE}, frameLimit{20}, rejectHandle{NO_HANDLE};
 std::atomic<bool> secured{false}, subscribed{false};
 uint32_t stale = 0;
+uint32_t lastAdvertisingAttempt = 0, advertisingRestartAttempts = 0, advertisingRestartFailures = 0;
+std::atomic<int32_t> lastDisconnectReason{-1};
 uint16_t ownerHandle = NO_HANDLE;
 bool pairingDeadlineResolved = false;
 bool pairingDisconnectAttempted = false;
@@ -56,8 +59,9 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     handle.store(info.getConnHandle(), std::memory_order_release);
     generation.fetch_add(1, std::memory_order_acq_rel); connects.fetch_add(1);
   }
-  void onDisconnect(NimBLEServer*, NimBLEConnInfo& info, int) override {
+  void onDisconnect(NimBLEServer*, NimBLEConnInfo& info, int reason) override {
     if (!current(info)) return;
+    lastDisconnectReason.store(reason);
     handle.store(NO_HANDLE, std::memory_order_release); secured.store(false); subscribed.store(false);
     generation.fetch_add(1, std::memory_order_acq_rel); disconnects.fetch_add(1);
   }
@@ -137,13 +141,30 @@ bool begin(const Config& config) {
     }
   }
   if (!initialized) { NimBLEDevice::deinit(true); server = nullptr; tx = nullptr; vQueueDelete(queue); queue = nullptr; }
+  if (initialized) lastAdvertisingAttempt = millis();
   return initialized;
 }
 bool ready() { return initialized; }
+bool advertising() {
+  if (!initialized) return false;
+  auto* advertising = NimBLEDevice::getAdvertising();
+  return advertising && advertising->isAdvertising();
+}
 bool connected() { return initialized && handle.load(std::memory_order_acquire) != NO_HANDLE; }
 void tick(uint32_t now) {
   if (!initialized) return;
   now = millis(); const bool live = sync(); protocol.tick(now);
+  // A failed library disconnect/resync restart otherwise leaves discovery off.
+  // Retry only from this owner, without resetting the stack or disturbing peers.
+  if (handle.load(std::memory_order_acquire) == NO_HANDLE && server->getConnectedCount() == 0 &&
+      uint32_t(now - lastAdvertisingAttempt) >= ADVERTISING_RETRY_MS) {
+    auto* advertising = NimBLEDevice::getAdvertising();
+    if (advertising && !advertising->isAdvertising()) {
+      lastAdvertisingAttempt = now;
+      ++advertisingRestartAttempts;
+      if (!advertising->start()) ++advertisingRestartFailures;
+    }
+  }
   const uint16_t rejected = rejectHandle.exchange(NO_HANDLE);
   if (rejected != NO_HANDLE) server->disconnect(rejected);
   if (live && !pairingDeadlineResolved && uint32_t(now - connectedAt.load(std::memory_order_acquire)) >= PAIRING_MS) {
@@ -182,7 +203,11 @@ bool reply(uint16_t id, const char* json, size_t length) {
 }
 Counters counters() {
   Counters result = protocol.counters(); result.rxQueueDrops = drops.load(); result.rxStale = stale;
-  result.connections = connects.load(); result.disconnects = disconnects.load(); return result;
+  result.connections = connects.load(); result.disconnects = disconnects.load();
+  result.advertisingRestartAttempts = advertisingRestartAttempts;
+  result.advertisingRestartFailures = advertisingRestartFailures;
+  result.lastDisconnectReason = lastDisconnectReason.load();
+  return result;
 }
 }  // namespace blelink
 #endif  // LED_BLE_ENABLED

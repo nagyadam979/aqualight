@@ -1,6 +1,6 @@
 # AquaLight – egyszerű működési terv
 
-Frissítve: 2026. november 19.
+Frissítve: 2026. november 20.
 
 ## Alapelv
 
@@ -13,6 +13,8 @@ Mindkét lámpa önállóan vezérli a saját világítását és méri a saját
 - Nincs világos szakaszonkénti flashengedély, kétpéldányos szakasznapló vagy egész napos újraindítási tiltás. Ezek a korábbi tervből kikerültek.
 
 ## Ami most működik, és amit javítunk
+
+A november 20-i, tartós BLE-eltűnést és elmaradt reggeli világítást külön [incidensjelentés](docs/INCIDENS-2026-11-20.md) rögzíti. Az 1.4.3 jelölt a leállt BLE-hirdetés újrapróbálását és a bontási diagnosztikát javítja; még nincs telepítve. Az éjszakai hiba oka továbbra sem bizonyított.
 
 A jelenlegi üzemi rendszer a terrárium Wi-Fi-s webfelületét és a két board közötti ESP-NOW kapcsolatot használja. Az 1.4.0-ban a BLE-kezelés is ebben az üzemi firmware-ben fut; a külön BLE-only pilot regressziós alap marad.
 

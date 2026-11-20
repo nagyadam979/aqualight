@@ -23,5 +23,6 @@ bool receiveRequest(char* destination, size_t capacity, size_t* length, uint16_t
 bool reply(uint16_t id, const char* json, size_t length);
 bool connected();  // Physical connection; encrypted/authenticated required for I/O.
 bool ready();
+bool advertising();  // Actual stack advertising state, not the startup flag.
 Counters counters();
 }  // namespace blelink

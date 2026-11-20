@@ -851,6 +851,12 @@ String buildState() {
   const auto counts = blelink::counters();
   state += ",\"ble\":{\"ready\":"; state += blelink::ready() ? "true" : "false";
   state += ",\"connected\":"; state += blelink::connected() ? "true" : "false";
+  state += ",\"advertising\":"; state += blelink::advertising() ? "true" : "false";
+  state += ",\"connections\":"; state += counts.connections;
+  state += ",\"disconnects\":"; state += counts.disconnects;
+  state += ",\"lastDisconnectReason\":"; state += counts.lastDisconnectReason;
+  state += ",\"advertisingRestartAttempts\":"; state += counts.advertisingRestartAttempts;
+  state += ",\"advertisingRestartFailures\":"; state += counts.advertisingRestartFailures;
   state += ",\"rxFrames\":"; state += counts.rxFrames;
   state += ",\"txFrames\":"; state += counts.txFrames;
   state += ",\"rxInvalid\":"; state += counts.rxInvalid;
