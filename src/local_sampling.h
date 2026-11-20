@@ -12,6 +12,9 @@ struct SensorSnapshot {
   bool ready = false, okay = false, sampled = false;
   float temperature = NAN, humidity = NAN;
   uint32_t sampleAt = 0;
+  uint8_t rawFrame[7] = {};
+  bool rawFrameFresh = false;
+  uint64_t rawFrameSlotId = 0;
   SensorDiagnostics diagnostics;
   int probe = -1;
   int16_t lastStatusByte = -1;

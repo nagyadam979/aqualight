@@ -8,6 +8,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include <cstring>
+
 namespace aqua::sampling {
 namespace {
 
@@ -115,12 +117,15 @@ class Aht20 {
     return wait(10, deadline, "settle_wait");
   }
 
-  uint8_t read(float &temperature, float &humidity, uint64_t deadline) const {
+  uint8_t read(float &temperature, float &humidity, uint64_t deadline, uint8_t rawFrame[7]) const {
     failure_ = {};
+    lastFrameReceived_ = false;
     const uint8_t trigger[] = {0xac, 0x33, 0x00};
     uint8_t data[7];
     if (!write(trigger, sizeof(trigger), deadline, "read_trigger")) return 2;
     if (!wait(81, deadline, "conversion_wait") || !receive(data, sizeof(data), deadline, "read_data")) return 3;
+    std::memcpy(rawFrame, data, sizeof(data));
+    lastFrameReceived_ = true;
     lastStatusByte_ = data[0];
     if (data[0] & BusyBit) { fail("busy_check", "busy"); return 1; }
 
@@ -145,6 +150,7 @@ class Aht20 {
   const char *errorCause() const { return failure_.cause; }
   int32_t errorCode() const { return failure_.espError; }
   int16_t lastStatusByte() const { return lastStatusByte_; }
+  bool lastFrameReceived() const { return lastFrameReceived_; }
 
   struct ResetResult { int32_t error = INT32_MIN; uint32_t durationMs = 0; };
 
@@ -202,6 +208,7 @@ class Aht20 {
   bool poweredUp = false;
   mutable Failure failure_;
   mutable int16_t lastStatusByte_ = -1;
+  mutable bool lastFrameReceived_ = false;
 };
 
 void captureErrorLines(SensorSnapshot &state, Lines lines) {
@@ -214,6 +221,9 @@ void captureErrorLines(SensorSnapshot &state, Lines lines) {
 }
 
 bool attempt(Aht20 &sensor, SensorSnapshot &state, uint64_t deadline) {
+  // A previously captured frame remains in RAM with its original slot ID,
+  // but a new attempt makes it stale until a complete 7-byte receive arrives.
+  state.rawFrameFresh = false;
   if (!state.ready) {
     const auto start = nowUs();
     state.ready = sensor.initialize(deadline);
@@ -240,8 +250,12 @@ bool attempt(Aht20 &sensor, SensorSnapshot &state, uint64_t deadline) {
 
   const auto start = nowUs();
   float temperature = NAN, humidity = NAN;
-  uint8_t status = sensor.read(temperature, humidity, deadline);
+  uint8_t status = sensor.read(temperature, humidity, deadline, state.rawFrame);
   const auto end = nowUs();
+  if (sensor.lastFrameReceived()) {
+    state.rawFrameFresh = true;
+    state.rawFrameSlotId = state.slotId + 1;
+  }
   state.lastStatusByte = sensor.lastStatusByte();
   const bool late = status == 0 && end >= deadline;
   if (late) status = 3;
@@ -273,6 +287,7 @@ bool attempt(Aht20 &sensor, SensorSnapshot &state, uint64_t deadline) {
 void accountMisses(SensorSnapshot &state, uint64_t misses, uint64_t observedAt) {
   state.okay = false;
   state.temperature = state.humidity = NAN;
+  state.rawFrameFresh = false;
   state.missedSlots += misses;
   state.slotId += misses;
   state.completedUs = observedAt;

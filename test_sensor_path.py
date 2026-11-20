@@ -16,7 +16,8 @@ PLATFORM = r'''
 
 using gpio_num_t = int;
 using esp_err_t = int;
-constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 0x105, ESP_FAIL = -1, ESP_ERR_TIMEOUT = 0x107;
+constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 0x105, ESP_FAIL = -1,
+              ESP_ERR_INVALID_STATE = 0x103, ESP_ERR_TIMEOUT = 0x107;
 constexpr int I2C_NUM_0 = 0, I2C_CLK_SRC_DEFAULT = 1, I2C_ADDR_BIT_LEN_7 = 7;
 struct i2c_master_bus_config_t {
   int i2c_port, sda_io_num, scl_io_num, clk_source, glitch_ignore_cnt;
@@ -117,8 +118,8 @@ void initBusyPolls(unsigned count, uint8_t status = 0x98) {
   add('W', {0xbe, 0x08, 0x00});
   for (unsigned i = 0; i < count; ++i) add('R', {status});
 }
-void reading(uint8_t status = 0x18, uint32_t rawT = 0x60000, uint32_t rawH = 0xa0000,
-             bool badCrc = false, uint64_t readDuration = 1000) {
+std::vector<uint8_t> measurementFrame(uint8_t status = 0x18, uint32_t rawT = 0x60000,
+                                     uint32_t rawH = 0xa0000, bool badCrc = false) {
   std::vector<uint8_t> bytes{
     status, uint8_t(rawH >> 12), uint8_t(rawH >> 4),
     uint8_t((rawH << 4) | (rawT >> 16)), uint8_t(rawT >> 8), uint8_t(rawT),
@@ -133,6 +134,11 @@ void reading(uint8_t status = 0x18, uint32_t rawT = 0x60000, uint32_t rawH = 0xa
     }
   }
   bytes.push_back(crc ^ badCrc);
+  return bytes;
+}
+void reading(uint8_t status = 0x18, uint32_t rawT = 0x60000, uint32_t rawH = 0xa0000,
+             bool badCrc = false, uint64_t readDuration = 1000) {
+  const auto bytes = measurementFrame(status, rawT, rawH, badCrc);
   add('W', {0xac, 0x33, 0x00});
   fake.calls.push_back({'R', bytes, ESP_OK, readDuration, 1, badCrc ? 0 : 1});
 }
@@ -181,6 +187,9 @@ esp_err_t i2c_master_receive(i2c_master_dev_handle_t device, uint8_t *data, size
   if (call.result == ESP_OK) {
     assert(call.bytes.size() == n);
     std::copy(call.bytes.begin(), call.bytes.end(), data);
+  } else {
+    // A failed receive may already have modified part of the caller's buffer.
+    std::copy_n(call.bytes.begin(), std::min(call.bytes.size(), n), data);
   }
   return call.result;
 }
@@ -221,6 +230,9 @@ void checkGood(const SensorSnapshot &sample, uint64_t id, uint64_t completion) {
   assert(sample.slotId == id && sample.completedUs == completion);
   assert(sample.sampleAt == uint32_t(completion / 1000));
   assert(sample.temperature == 25.0f && sample.humidity == 62.5f);
+  assert(sample.rawFrameFresh && sample.rawFrameSlotId == id);
+  const auto expectedFrame = measurementFrame();
+  assert(std::equal(sample.rawFrame, sample.rawFrame + 7, expectedFrame.begin()));
 }
 
 int main() {
@@ -234,6 +246,41 @@ int main() {
   checkGood(fake.snapshots[0], 1, 238000);
   checkGood(fake.snapshots[1], 2, 5083000);
   assert(fake.snapshots[0].lastStatusByte == 0x18 && fake.snapshots[0].lastBusResetErr == INT32_MIN);
+
+  // Keep the exact complete CRC-bad frame, but invalidate its freshness when
+  // the warm retry fails before another 7-byte receive.
+  fake = {};
+  const auto corruptFrame = measurementFrame(0x1c, 0x60000, 0xa0000, true);
+  coldStart(); init(); reading(0x1c, 0x60000, 0xa0000, true); add('X'); badInit();
+  run();
+  const auto crcFailure = fake.snapshots[0];
+  assert(!crcFailure.okay && crcFailure.diagnostics.firstErrorStatus == 4);
+  assert(!crcFailure.rawFrameFresh && crcFailure.rawFrameSlotId == 1);
+  assert(std::equal(crcFailure.rawFrame, crcFailure.rawFrame + 7, corruptFrame.begin()));
+
+  // The warm retry's second CRC-bad frame is the one retained. A bus-reset
+  // failure after that complete receive must not invalidate this attempt.
+  fake = {};
+  const auto secondCorruptFrame = measurementFrame(0x3c, 0x50000, 0x70000, true);
+  coldStart(); init(); reading(0x1c, 0x60000, 0xa0000, true); add('X');
+  init(); reading(0x3c, 0x50000, 0x70000, true); add('X', {}, ESP_ERR_INVALID_STATE);
+  run();
+  const auto crcAndResetFailure = fake.snapshots[0];
+  assert(crcAndResetFailure.diagnostics.lastErrorStatus == 4);
+  assert(crcAndResetFailure.lastBusResetErr == ESP_ERR_INVALID_STATE);
+  assert(crcAndResetFailure.rawFrameFresh && crcAndResetFailure.rawFrameSlotId == 1);
+  assert(std::equal(crcAndResetFailure.rawFrame, crcAndResetFailure.rawFrame + 7, secondCorruptFrame.begin()));
+
+  // A receive that fails after writing a partial prefix must not replace the
+  // previous frame; its old slot ID remains available with freshness cleared.
+  fake = {};
+  coldStart(); init(); reading();
+  add('W', {0xac, 0x33, 0x00}); add('R', {0x1c, 0xaa}, ESP_FAIL); add('X'); badInit();
+  run(2);
+  const auto partialRead = fake.snapshots[1];
+  assert(!partialRead.rawFrameFresh && partialRead.rawFrameSlotId == 1);
+  const auto previousFrame = measurementFrame();
+  assert(std::equal(partialRead.rawFrame, partialRead.rawFrame + 7, previousFrame.begin()));
 
   // A busy+calibrated status must be polled clear before the one measurement trigger.
   fake = {};

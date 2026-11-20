@@ -15,6 +15,7 @@ CHECKS = r'''
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include "local_sampling.h"
 
@@ -86,6 +87,29 @@ int main() {
   current.slotId = 15;
   traceSensorFailure(107);
   assert(Serial.writes == 2);
+  // CRC evidence is emitted only for a complete frame from the current attempt/slot.
+  current.okay = false;
+  current.failedSlots = 6;
+  current.slotId = 16;
+  current.diagnostics.lastErrorCause = "crc_error";
+  current.rawFrameFresh = true;
+  current.rawFrameSlotId = 16;
+  const uint8_t frame[7] = {0x1c, 0x70, 0x00, 0x06, 0x00, 0x00, 0x42};
+  std::memcpy(current.rawFrame, frame, sizeof(frame));
+  Serial.output.clear();
+  traceSensorFailure(108);
+  assert(Serial.writes == 3 && Serial.output.find(" raw=1C700006000042") != std::string::npos);
+  current.failedSlots = 7;
+  current.slotId = 17;
+  Serial.output.clear();
+  traceSensorFailure(109);
+  assert(Serial.writes == 4 && Serial.output.find(" raw=") == std::string::npos);
+  current.failedSlots = 8;
+  current.rawFrameSlotId = 17;
+  current.rawFrameFresh = false;
+  Serial.output.clear();
+  traceSensorFailure(110);
+  assert(Serial.writes == 5 && Serial.output.find(" raw=") == std::string::npos);
   std::puts("PASS AHT20 trace: offline/full-buffer guard, no duplicate, one line for a fresh failed slot, suppress stale good sample");
 }
 '''

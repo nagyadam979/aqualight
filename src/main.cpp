@@ -16,6 +16,7 @@
 #include <soc/soc_caps.h>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <memory>
@@ -1076,23 +1077,41 @@ cJSON *parsePeerState() {
 }
 
 void sendPeerState() {
+  if (!havePeerState) { errorResponse(503, "A másik board még nem küldött állapotot."); return; }
   cJSON *state = parsePeerState();
-  if (!state) { errorResponse(503, "A másik board még nem küldött állapotot."); return; }
+  if (!state) { errorResponse(503, "Nincs elegendő memória az állapot feldolgozásához."); return; }
   const uint32_t ageMs = millis() - peerStateAt;
   cJSON *sensorAge = cJSON_GetObjectItemCaseSensitive(state, "sensorAgeSec");
   if (cJSON_IsNumber(sensorAge)) cJSON_SetNumberValue(sensorAge, sensorAge->valuedouble + ageMs / 1000);
   cJSON *transport = cJSON_CreateObject();
   if (!transport) { cJSON_Delete(state); errorResponse(503, "Nincs elegendő memória az állapothoz."); return; }
-  cJSON_AddBoolToObject(transport, "remote", true);
-  cJSON_AddBoolToObject(transport, "online", boardlink::online(millis()) && ageMs < 15000);
-  cJSON_AddNumberToObject(transport, "ageSec", ageMs / 1000);
+  if (!cJSON_AddBoolToObject(transport, "remote", true) ||
+      !cJSON_AddBoolToObject(transport, "online", boardlink::online(millis()) && ageMs < 15000) ||
+      !cJSON_AddNumberToObject(transport, "ageSec", ageMs / 1000)) {
+    cJSON_Delete(transport); cJSON_Delete(state);
+    errorResponse(503, "Nincs elegendő memória az állapothoz."); return;
+  }
   cJSON_DeleteItemFromObjectCaseSensitive(state, "transport");
-  cJSON_AddItemToObject(state, "transport", transport);
-  char *encoded = cJSON_PrintUnformatted(state);
+  if (!cJSON_AddItemToObject(state, "transport", transport)) {
+    cJSON_Delete(transport); cJSON_Delete(state);
+    errorResponse(503, "Nincs elegendő memória az állapothoz."); return;
+  }
+  // The cached, compact state gains only transport metadata and sample age digits.
+  // Reserve those plus cJSON's print margin once, without a growing print buffer.
+  const size_t encodedCapacity = peerState.length() + 128;
+  char *encoded = static_cast<char *>(std::malloc(encodedCapacity));
+  if (!encoded) { cJSON_Delete(state); errorResponse(503, "Nincs elegendő memória az állapothoz."); return; }
+  if (!cJSON_PrintPreallocated(state, encoded, static_cast<int>(encodedCapacity), false)) {
+    std::free(encoded); cJSON_Delete(state); errorResponse(503, "Nincs elegendő memória az állapothoz."); return;
+  }
   cJSON_Delete(state);
-  if (!encoded) { errorResponse(503, "Nincs elegendő memória az állapothoz."); return; }
-  sendJson(200, String(encoded));
-  cJSON_free(encoded);
+  const size_t encodedLength = std::strlen(encoded);
+  const String body(encoded);
+  std::free(encoded);
+  if (body.length() != encodedLength) {
+    errorResponse(503, "Nincs elegendő memória az állapothoz."); return;
+  }
+  sendJson(200, body);
 }
 
 uint32_t cachedPeerRevision() { return havePeerState ? peerConfigRevision : 0; }
@@ -1450,14 +1469,22 @@ void traceSensorFailure(uint32_t now) {
           static_cast<long>(failedSample.lastBusResetErr),
           static_cast<unsigned long>(failedSample.lastBusResetMs));
     }
-    char trace[128];
+    char raw[24] = "";
+    if (failedSample.rawFrameFresh && failedSample.rawFrameSlotId == failedSample.slotId &&
+        !strcmp(failedSample.diagnostics.lastErrorCause, "crc_error")) {
+      snprintf(raw, sizeof(raw), " raw=%02X%02X%02X%02X%02X%02X%02X",
+          failedSample.rawFrame[0], failedSample.rawFrame[1], failedSample.rawFrame[2],
+          failedSample.rawFrame[3], failedSample.rawFrame[4], failedSample.rawFrame[5],
+          failedSample.rawFrame[6]);
+    }
+    char trace[160];
     const int length = snprintf(trace, sizeof(trace),
-        "[AHT20] ms=%lu slot=%llu op=%s err=%ld st=%s reset=%s\n",
+        "[AHT20] ms=%lu slot=%llu op=%s err=%ld st=%s reset=%s%s\n",
         static_cast<unsigned long>(now),
         static_cast<unsigned long long>(failedSample.slotId),
         failedSample.diagnostics.lastErrorOp,
         static_cast<long>(failedSample.diagnostics.lastErrorEspErr),
-        status, reset);
+        status, reset, raw);
     if (Serial && length > 0 && static_cast<size_t>(length) < sizeof(trace) &&
         Serial.availableForWrite() >= length) {
       Serial.write(reinterpret_cast<const uint8_t *>(trace), static_cast<size_t>(length));
