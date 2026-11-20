@@ -14,7 +14,7 @@ Az új, kétboardos rendszer fejlesztői átadása a [kommunikációs és megval
 
 ESP32-C3 SuperMini terráriumvilágítás teljes spektrumú (lila, kék + piros) és hideg fehér LED-szalaggal és AHT20-szenzorral. A teljes webes felület és a világításvezérlés az ESP-n található, külső JavaScript nélkül. Az opcionális, aláírt firmware-frissítés külön Firebase-csatornát használ; a világítás internet és felhő nélkül is működik.
 
-**Előkészített, még nem telepített forrás: 1.4.7.** Kisebb memóriaigényű társállapot-válasz, ellenőrzött String-másolás és USB-s nyers CRC-hibakeret. A szenzorhiba, az élő társállapot és a tartós BLE-stabilitás továbbra is nyitott; a valódi szenzortáp-megszakítás visszaigazolása szükséges a következő hardverpróbához.
+**Előkészített, még nem telepített forrás: 1.4.7.** Kisebb memóriaigényű társállapot-válasz, ellenőrzött String-másolás, USB-s nyers CRC-hibakeret és kliens nélkül a BLE-hirdetési adatok ötmásodperces visszatöltése. A szenzorhiba, az élő társállapot és a tartós BLE-stabilitás továbbra is nyitott; a szenzortáp-megszakítás még nincs igazolva, a BLE-javítás élő rádiós ellenőrzése hátravan.
 
 ## Bluetooth-kezelés – terrárium 1.4.6, LED-szalag 1.4.3
 

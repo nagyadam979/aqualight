@@ -95,6 +95,7 @@ NIMBLE = r'''
 #include <vector>
 #include <cassert>
 constexpr int BLE_HS_IO_DISPLAY_ONLY=1;
+constexpr uint8_t BLE_HS_ADV_F_DISC_GEN=0x02;
 struct BleHsConfig {unsigned sm_sc_only:1;};inline BleHsConfig ble_hs_cfg{};
 namespace NIMBLE_PROPERTY {enum {READ=1,READ_ENC=2,READ_AUTHEN=4,WRITE=8,WRITE_ENC=16,WRITE_AUTHEN=32,NOTIFY=64};}
 struct NimBLEConnInfo {
@@ -130,19 +131,28 @@ class NimBLEService {public:std::vector<NimBLECharacteristic*> chars;
  void addCharacteristic(NimBLECharacteristic*c){chars.push_back(c);}
  NimBLECharacteristic*createCharacteristic(const char*u,uint32_t p,uint16_t max){auto*c=new NimBLECharacteristic(u,p,max);addCharacteristic(c);return c;}
 };
-class NimBLEServer {public:NimBLEServerCallbacks* callbacks=nullptr;NimBLEService*service=nullptr;unsigned disconnections=0;uint8_t connectedCount=0;NimBLEConnInfo peerInfo;bool disconnectOkay=true;
+class NimBLEAdvertisementData {public:uint8_t flags=0;std::string service,name;
+ bool setFlags(uint8_t f){flags=f;return true;}bool addServiceUUID(const char*u){service=u;return true;}
+ bool setName(const std::string&n){name=n;return true;}
+};
+class NimBLEServer {public:NimBLEServerCallbacks* callbacks=nullptr;NimBLEService*service=nullptr;unsigned disconnections=0;uint8_t connectedCount=0;NimBLEConnInfo peerInfo;bool disconnectOkay=true,advertiseOnDisconnectValue=false;
  ~NimBLEServer(){delete service;}
  void setCallbacks(NimBLEServerCallbacks*c,bool own){assert(!own);callbacks=c;}
- void advertiseOnDisconnect(bool b){assert(b);}
+ void advertiseOnDisconnect(bool b){advertiseOnDisconnectValue=b;}
  NimBLEService*createService(const char*){service=new NimBLEService;return service;}
  uint8_t getConnectedCount()const{return connectedCount;}
  bool start(){return true;}bool disconnect(uint16_t){++disconnections;return disconnectOkay;}
  NimBLEConnInfo getPeerInfoByHandle(uint16_t)const{return peerInfo;}
 };
-class NimBLEAdvertising {public:bool started=false,startOkay=true;unsigned startCalls=0;
+class NimBLEAdvertising {public:bool started=false,startOkay=true;unsigned startCalls=0,stopCalls=0;
+ unsigned advertisementCalls=0,scanResponseCalls=0;bool advertisementOkay=true,scanResponseOkay=true;
+ NimBLEAdvertisementData advertisement,scanResponse;void(*afterScanResponse)()=nullptr;
  bool isAdvertising()const{return started;}
  void enableScanResponse(bool b){assert(b);}bool addServiceUUID(const char*){return true;}
- bool setName(const char*){return true;}bool start(){++startCalls;if(!startOkay)return false;started=true;return true;}
+ bool setName(const char*){return true;}
+ bool setAdvertisementData(const NimBLEAdvertisementData&d){++advertisementCalls;if(!advertisementOkay)return false;advertisement=d;return true;}
+ bool setScanResponseData(const NimBLEAdvertisementData&d){++scanResponseCalls;if(!scanResponseOkay)return false;scanResponse=d;if(afterScanResponse)afterScanResponse();return true;}
+ bool start(){++startCalls;if(!startOkay)return false;started=true;return true;}bool stop(){++stopCalls;started=false;return true;}
 };
 class NimBLEDevice {public:
  inline static NimBLEServer* server=nullptr;inline static NimBLEAdvertising adv;
@@ -291,33 +301,70 @@ int main(){
  s->disconnectOkay=true;poll(146000);assert(s->disconnections==disconnectBefore+4);
  poll(147000);assert(s->disconnections==disconnectBefore+4);
  s->callbacks->onDisconnect(s,peer,0);
- // Lost advertising recovers with bounded owner-task retries, no stack reset.
+ // Advertising data is refreshed by the owner even if the GAP state says
+ // active; the payload setters support live updates without stop/start.
  auto& adv=NimBLEDevice::adv;
  const unsigned initialStarts=adv.startCalls;
  assert(advertising() && counters().lastDisconnectReason==0);
- adv.started=false;adv.startOkay=false;
- poll(200000);assert(adv.startCalls==initialStarts+1 && !advertising());
- assert(counters().advertisingRestartAttempts==1 && counters().advertisingRestartFailures==1);
- poll(204999);assert(adv.startCalls==initialStarts+1);
- adv.startOkay=true;poll(205000);assert(adv.startCalls==initialStarts+2 && advertising());
- assert(counters().advertisingRestartAttempts==2 && counters().advertisingRestartFailures==1);
- poll(210000);assert(adv.startCalls==initialStarts+2); // Active advertising needs no restart.
- // Either stack or application connection state vetoes discovery restart.
- adv.started=false;s->connectedCount=1;poll(220000);
- assert(adv.startCalls==initialStarts+2);
- s->connectedCount=0;now=220001;s->callbacks->onConnect(s,peer);poll(225001);
- assert(adv.startCalls==initialStarts+2);
+ assert(!s->advertiseOnDisconnectValue); // Disconnect restarts have a single owner.
+ adv.advertisement={};adv.scanResponse={};
+ poll(200000);assert(adv.startCalls==initialStarts && advertising());
+ assert(adv.advertisement.service==SERVICE_UUID&&adv.advertisement.flags==BLE_HS_ADV_F_DISC_GEN);
+ assert(adv.scanResponse.name=="AquaLight-Test");
+ assert(counters().advertisingRestartAttempts==0&&counters().advertisingRestartFailures==0);
+
+ // Advertisement-data setter failure while active is retried with both
+ // setters; it must not stop/restart advertising or disconnect the peer.
+ const unsigned disconnectCalls=s->disconnections;
+ adv.advertisementOkay=false;poll(205000);
+ assert(adv.startCalls==initialStarts&&adv.stopCalls==0&&s->disconnections==disconnectCalls&&advertising());
+ assert(adv.advertisementCalls==2&&adv.scanResponseCalls==2);
+ assert(counters().advertisingDataFailures==1);
+ adv.advertisementOkay=true;poll(210000);
+ assert(adv.startCalls==initialStarts&&adv.stopCalls==0&&s->disconnections==disconnectCalls&&advertising());
+ assert(adv.advertisementCalls==3&&adv.scanResponseCalls==3);
+ assert(counters().advertisingDataFailures==1);
+
+ // Either application or stack connection state vetoes all refresh/start work.
+ const unsigned advRefreshes=adv.advertisementCalls,scanRefreshes=adv.scanResponseCalls;
+ now=210001;s->callbacks->onConnect(s,peer);poll(215000);
+ assert(adv.advertisementCalls==advRefreshes&&adv.scanResponseCalls==scanRefreshes&&adv.startCalls==initialStarts&&adv.stopCalls==0);
+ s->callbacks->onDisconnect(s,peer,0x213);
+ s->connectedCount=1;poll(220000);
+ assert(adv.advertisementCalls==advRefreshes&&adv.scanResponseCalls==scanRefreshes&&adv.startCalls==initialStarts&&adv.stopCalls==0);
+ s->connectedCount=0;
+
+ // A partial payload failure never starts inactive advertising; next retry
+ // invokes both setters again before attempting start.
+ adv.started=false;adv.scanResponseOkay=false;
+ poll(225000);
+ assert(adv.startCalls==initialStarts&&!advertising()&&adv.advertisementCalls==advRefreshes+1&&adv.scanResponseCalls==scanRefreshes+1);
+ assert(counters().advertisingRestartAttempts==0&&counters().advertisingRestartFailures==0);
+ assert(counters().advertisingDataFailures==2);
+ adv.scanResponseOkay=true;poll(229999);
+ assert(adv.startCalls==initialStarts);
+ poll(230000);assert(adv.startCalls==initialStarts+1&&advertising());
+ assert(adv.advertisementCalls==advRefreshes+2&&adv.scanResponseCalls==scanRefreshes+2);
+ assert(counters().advertisingRestartAttempts==1&&counters().advertisingRestartFailures==0);
+ assert(counters().advertisingDataFailures==2);
  s->callbacks->onDisconnect(s,peer,0x213);
  assert(counters().lastDisconnectReason==0x213);
- // Failed retries stay rate limited across millis wraparound.
- adv.startOkay=false;poll(UINT32_MAX-2000);
- assert(adv.startCalls==initialStarts+3);
- poll(2998);assert(adv.startCalls==initialStarts+3);
+ // Failed starts stay rate limited across millis wraparound.
+ adv.started=false;adv.startOkay=false;poll(UINT32_MAX-2000);
+ assert(adv.startCalls==initialStarts+2);
+ poll(2998);assert(adv.startCalls==initialStarts+2);
  adv.startOkay=true;poll(2999);
- assert(adv.startCalls==initialStarts+4 && advertising());
- assert(counters().advertisingRestartAttempts==4 && counters().advertisingRestartFailures==2);
+ assert(adv.startCalls==initialStarts+3&&advertising());
+ assert(counters().advertisingRestartAttempts==3&&counters().advertisingRestartFailures==1);
+ // A new stack connection arriving during data refresh vetoes the later start.
+ adv.started=false;
+ const unsigned beforeRaceStarts=adv.startCalls;
+ adv.afterScanResponse=[](){NimBLEDevice::server->connectedCount=1;};
+ poll(9000);
+ assert(adv.startCalls==beforeRaceStarts&&adv.stopCalls==0);
+ adv.afterScanResponse=nullptr;s->connectedCount=0;
  NimBLEDevice::deinit(true);vQueueDelete(queue);
- std::puts("PASS BLE adapter: security/SC/PIN, fresh TX security, 45 s pairing deadline/wrap, MTU/INFO, paced maximum request, bounded queue/RX/TX, finite backpressure, connection generation guards and rate-limited advertising recovery");
+ std::puts("PASS BLE adapter: security/SC/PIN, fresh TX security, 45 s pairing deadline/wrap, MTU/INFO, paced maximum request, bounded queue/RX/TX, finite backpressure, generation guards and payload-safe advertising recovery");
 }
 '''
 

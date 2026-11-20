@@ -277,6 +277,7 @@ Counters counters() {
   Counters value;
   value.rxFrames = value.txFrames = value.rxInvalid = value.rxQueueDrops = value.responseTimeouts = UINT32_MAX;
   value.connections = value.disconnects = value.advertisingRestartAttempts = value.advertisingRestartFailures = UINT32_MAX;
+  value.advertisingDataFailures = UINT32_MAX;
   value.lastDisconnectReason = INT32_MIN;
   return value;
 }

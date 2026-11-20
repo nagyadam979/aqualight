@@ -30,6 +30,8 @@ std::atomic<uint16_t> handle{NO_HANDLE}, frameLimit{20}, rejectHandle{NO_HANDLE}
 std::atomic<bool> secured{false}, subscribed{false};
 uint32_t stale = 0;
 uint32_t lastAdvertisingAttempt = 0, advertisingRestartAttempts = 0, advertisingRestartFailures = 0;
+uint32_t advertisingDataFailures = 0;
+NimBLEAdvertisementData advertisementPayload, scanResponsePayload;
 std::atomic<int32_t> lastDisconnectReason{-1};
 uint16_t ownerHandle = NO_HANDLE;
 bool pairingDeadlineResolved = false;
@@ -111,6 +113,12 @@ bool begin(const Config& config) {
       !config.name || !*config.name || std::strlen(config.name) > 24 || !config.version || std::strlen(config.version) > 24) return false;
   for (const char* p = config.version; *p; ++p)
     if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '_')) return false;
+  NimBLEAdvertisementData nextAdvertisementPayload, nextScanResponsePayload;
+  if (!nextAdvertisementPayload.setFlags(BLE_HS_ADV_F_DISC_GEN) ||
+      !nextAdvertisementPayload.addServiceUUID(SERVICE_UUID) ||
+      !nextScanResponsePayload.setName(config.name)) return false;
+  advertisementPayload = nextAdvertisementPayload;
+  scanResponsePayload = nextScanResponsePayload;
   channels = config.channels; std::strcpy(version, config.version);
   queue = xQueueCreate(4, sizeof(Incoming)); if (!queue) return false;
   if (!NimBLEDevice::init(config.name)) { vQueueDelete(queue); queue = nullptr; return false; }
@@ -121,7 +129,7 @@ bool begin(const Config& config) {
   NimBLEDevice::setMTU(183);
   server = NimBLEDevice::createServer();
   if (server) {
-    server->setCallbacks(&serverCallbacks, false); server->advertiseOnDisconnect(true);
+    server->setCallbacks(&serverCallbacks, false); server->advertiseOnDisconnect(false);
     auto* service = server->createService(SERVICE_UUID);
     if (service) {
       auto* rx = new (std::nothrow) Receiver(service);
@@ -154,15 +162,23 @@ bool connected() { return initialized && handle.load(std::memory_order_acquire) 
 void tick(uint32_t now) {
   if (!initialized) return;
   now = millis(); const bool live = sync(); protocol.tick(now);
-  // A failed library disconnect/resync restart otherwise leaves discovery off.
-  // Retry only from this owner, without resetting the stack or disturbing peers.
+  // Start() may skip both payload setters when its cache says data is loaded;
+  // refreshAdvertisingData() also masks the first setter's result. Call both
+  // setters directly so each payload is restored and each result is checked.
   if (handle.load(std::memory_order_acquire) == NO_HANDLE && server->getConnectedCount() == 0 &&
       uint32_t(now - lastAdvertisingAttempt) >= ADVERTISING_RETRY_MS) {
     auto* advertising = NimBLEDevice::getAdvertising();
-    if (advertising && !advertising->isAdvertising()) {
+    if (advertising) {
       lastAdvertisingAttempt = now;
-      ++advertisingRestartAttempts;
-      if (!advertising->start()) ++advertisingRestartFailures;
+      const bool advertisementSet = advertising->setAdvertisementData(advertisementPayload);
+      const bool scanResponseSet = advertising->setScanResponseData(scanResponsePayload);
+      if (!advertisementSet || !scanResponseSet) ++advertisingDataFailures;
+      if (advertisementSet && scanResponseSet &&
+          handle.load(std::memory_order_acquire) == NO_HANDLE && server->getConnectedCount() == 0 &&
+          !advertising->isAdvertising()) {
+        ++advertisingRestartAttempts;
+        if (!advertising->start()) ++advertisingRestartFailures;
+      }
     }
   }
   const uint16_t rejected = rejectHandle.exchange(NO_HANDLE);
@@ -206,6 +222,7 @@ Counters counters() {
   result.connections = connects.load(); result.disconnects = disconnects.load();
   result.advertisingRestartAttempts = advertisingRestartAttempts;
   result.advertisingRestartFailures = advertisingRestartFailures;
+  result.advertisingDataFailures = advertisingDataFailures;
   result.lastDisconnectReason = lastDisconnectReason.load();
   return result;
 }

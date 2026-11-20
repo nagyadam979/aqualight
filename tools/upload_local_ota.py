@@ -52,7 +52,7 @@ def probe_ota(ip):
             "imageTransferred": False}
 
 
-def stream_image(connection, firmware, progress=lambda value: None):
+def stream_image(connection, firmware, progress=lambda value: None, trace_callback=None):
     """Pace a continuous stream while separately draining unframed byte ACKs.
 
     ArduinoOTA ACK numbers can merge and repeat, so they cannot safely drive
@@ -66,17 +66,30 @@ def stream_image(connection, firmware, progress=lambda value: None):
         connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     receiver_done = threading.Event()
 
+    def trace(event):
+        if trace_callback is None:
+            return
+        try:
+            trace_callback(event)
+        except Exception:
+            # Diagnostics must never interrupt the transfer, including in the
+            # background receive thread.
+            pass
+
     def receive():
+        trace("reader_start")
         try:
             while True:
                 chunk = connection.recv(4096)
                 if not chunk:
+                    trace("eof")
                     break
                 replies.extend(chunk)
                 if len(replies) > 8192:
                     del replies[:-4096]
         except OSError as error:
             errors.append(type(error).__name__)
+            trace("stream_error")
         finally:
             receiver_done.set()
 
@@ -96,8 +109,13 @@ def stream_image(connection, firmware, progress=lambda value: None):
                     time.sleep(delay)
                 if receiver_done.is_set():
                     errors.append("receiver_closed_early")
+                    trace("stream_error")
                     break
+                if sent == 0:
+                    trace("first_send_begin")
                 connection.sendall(chunk)
+                if sent == 0:
+                    trace("first_send_end")
                 # Schedule from this send, never catch up with a burst after a
                 # blocked send or flash erase. About 50 KiB/s at most.
                 next_send = time.monotonic() + 0.02
@@ -106,8 +124,10 @@ def stream_image(connection, firmware, progress=lambda value: None):
         reader.join(20)
         if reader.is_alive():
             errors.append("final_reply_timeout")
+            trace("stream_error")
     except OSError as error:
         errors.append(type(error).__name__)
+        trace("stream_error")
     finally:
         connection.close()
         reader.join(1)
@@ -120,6 +140,17 @@ def stream_image(connection, firmware, progress=lambda value: None):
 
 def authenticated_upload(ip, firmware, password):
     """Transfer an application image after the caller has verified target/storage readiness."""
+    trace_origin = time.monotonic()
+
+    def trace(event):
+        # Event names are fixed constants; never include credential, peer text,
+        # or arbitrary socket exception strings in the trace.
+        try:
+            elapsed_ms = int((time.monotonic() - trace_origin) * 1000)
+            print("OTA host +%dms %s" % (elapsed_ms, event), flush=True)
+        except Exception:
+            pass
+
     firmware = Path(firmware).resolve()
     path = Path.home() / ".platformio/packages/framework-arduinoespressif32/tools/espota.py"
     spec = importlib.util.spec_from_file_location("arduino_espota", path)
@@ -144,12 +175,14 @@ def authenticated_upload(ip, firmware, password):
                                        str(firmware), firmware.stat().st_size, digest, nonce)
         if not okay:
             raise SystemExit("OTA authentication failed: " + str(error))
+        trace("auth_ok")
         print("Authenticated; waiting for device TCP connection.", flush=True)
         listener.settimeout(10)
         connection, address = listener.accept()
         if address[0] != ip:
             connection.close()
             raise SystemExit("Unexpected OTA TCP peer")
+        trace("tcp_accept")
         previous = [-10]
 
         def progress(value):
@@ -157,7 +190,7 @@ def authenticated_upload(ip, firmware, password):
                 print("Upload:", value, "%", flush=True)
                 previous[0] = value
 
-        okay, reply = stream_image(connection, firmware, progress)
+        okay, reply = stream_image(connection, firmware, progress, trace)
         if not okay:
             raise SystemExit("OTA transfer was not confirmed: " + reply.decode("ascii", "replace"))
         print("Device confirmed the complete image; reboot pending.", flush=True)

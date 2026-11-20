@@ -861,6 +861,7 @@ String buildState() {
   state += ",\"lastDisconnectReason\":"; state += counts.lastDisconnectReason;
   state += ",\"advertisingRestartAttempts\":"; state += counts.advertisingRestartAttempts;
   state += ",\"advertisingRestartFailures\":"; state += counts.advertisingRestartFailures;
+  state += ",\"advertisingDataFailures\":"; state += counts.advertisingDataFailures;
   state += ",\"rxFrames\":"; state += counts.rxFrames;
   state += ",\"txFrames\":"; state += counts.txFrames;
   state += ",\"rxInvalid\":"; state += counts.rxInvalid;

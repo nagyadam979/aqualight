@@ -15,6 +15,7 @@ struct Counters {
   uint32_t txFrames = 0, txRejected = 0, responseTimeouts = 0;
   uint32_t rxQueueDrops = 0, rxStale = 0, connections = 0, disconnects = 0;
   uint32_t advertisingRestartAttempts = 0, advertisingRestartFailures = 0;
+  uint32_t advertisingDataFailures = 0;
   int32_t lastDisconnectReason = -1;  // No disconnect observed yet.
 };
 struct Frame { uint8_t data[FRAME_LIMIT] = {}; size_t length = 0; };

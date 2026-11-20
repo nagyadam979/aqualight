@@ -99,7 +99,10 @@ final class Runner: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         guard !finished else { return }
         switch c.state {
-        case .poweredOn: transition("scan"); c.scanForPeripherals(withServices: [serviceID], options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        // Discover by the exact device name below. A damaged advertisement can
+        // omit the service UUID; service discovery and protected INFO still
+        // validate the target before any application request is sent.
+        case .poweredOn: transition("scan"); c.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         case .unauthorized: fail("A macOS nem engedélyezi a Bluetooth-hozzáférést az alkalmazásnak.")
         case .poweredOff: fail("A Mac Bluetooth rádiója ki van kapcsolva.")
         case .unsupported: fail("Ez a Mac nem támogatja a CoreBluetooth használatát.")
