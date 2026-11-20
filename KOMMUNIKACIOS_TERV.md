@@ -14,27 +14,27 @@ Mindkét lámpa önállóan vezérli a saját világítását és méri a saját
 
 ## Ami most működik, és amit javítunk
 
-A november 20-i, tartós BLE-eltűnést és elmaradt reggeli világítást külön [incidensjelentés](docs/INCIDENS-2026-11-20.md) rögzíti. Az 1.4.3 jelölt a leállt BLE-hirdetés újrapróbálását és a bontási diagnosztikát javítja; még nincs telepítve. Az éjszakai hiba oka továbbra sem bizonyított.
+A november 20-i, tartós BLE-eltűnést és elmaradt reggeli világítást külön [incidensjelentés](docs/INCIDENS-2026-11-20.md) rögzíti. Az 1.4.3 a szalagon OTA-n telepítve; a leállt BLE-hirdetés újrapróbálását és a bontási diagnosztikát javítja. Az ismételt OTA és a mesh-idővel történő AUTO-folytatás igazolt. Az éjszakai hiba oka továbbra sem bizonyított.
 
 A jelenlegi üzemi rendszer a terrárium Wi-Fi-s webfelületét és a két board közötti ESP-NOW kapcsolatot használja. Az 1.4.0-ban a BLE-kezelés is ebben az üzemi firmware-ben fut; a külön BLE-only pilot regressziós alap marad.
 
 Az 1.3.4 forrásában mindkét üzemi profil ugyanazt a működő AUTO szabályt használja. Az `aqualight_compat` név visszafelé kompatibilis alias; nincs eltérő automata működése. A fordítás és a tényleges telepítés külön ellenőrzési lépés.
 
-Az 1.3.4 USB-n a terráriumra került, a mentett program és fényerők megőrzésével. A szenzorhiba utáni külön I²C-címpróbát kivettük az összeomlási nyom alapján. Az élő állapot újra AUTO-működést és szenzorméréseket mutat; a hosszabb távú megfigyelés ettől külön feladat. Ez a korábbi 1.3.4-es lépés eredménye. Az aktuális telepítés a terráriumon 1.4.0, a LED-szalagon 1.4.2; részletek a [napzáró átadásban](docs/NAPZARO-2026-11-19.md).
+Az 1.3.4 USB-n a terráriumra került, a mentett program és fényerők megőrzésével. A szenzorhiba utáni külön I²C-címpróbát kivettük az összeomlási nyom alapján. Az élő állapot újra AUTO-működést és szenzorméréseket mutat; a hosszabb távú megfigyelés ettől külön feladat. Ez a korábbi 1.3.4-es lépés eredménye. Az aktuális telepítés a terráriumon 1.4.0, a LED-szalagon 1.4.3; részletek a [napzáró átadásban](docs/NAPZARO-2026-11-19.md).
 
 ## A következő fejlesztések sorrendje
 
 **Elsőbbségi nyitott hiba:** a felhasználó napzárás utáni pontosítása szerint a BLE-kapcsolat gyorsan megszakad. A kapcsolat nem tekinthető stabilnak. A következő munkamenet első feladata a megszakadás reprodukálása és javítása; addig a további funkciók fejlesztése hátrébb kerül.
 
 1. **Stabil helyi alap:** napi program, OFF/kézi mód, mérés, USB-állapotlekérdezés. Mindkét profil forduljon, a csatlakoztatott terráriumon legyen ellenőrzött működés.
-2. **Közvetlen telefonos kezelés:** az 1.4.0-ban integrálva, külön két- és egycsatornás oldallal, téves célpont elleni ellenőrzéssel. A terráriumon telepítve, a telefonos működést a felhasználó visszaigazolta; a szalagon az 1.4.2 OTA-n telepítve, ismételt OTA-val ellenőrizve. Egyszerre egy telefonos kapcsolat. A régi automatikus felhős firmware-kereső nem indul; USB/helyi OTA marad.
+2. **Közvetlen telefonos kezelés:** az 1.4.0-ban integrálva, külön két- és egycsatornás oldallal, téves célpont elleni ellenőrzéssel. A terráriumon telepítve, a telefonos működést a felhasználó visszaigazolta; a szalagon az 1.4.3 OTA-n telepítve, ismételt OTA-val ellenőrizve. Egyszerre egy telefonos kapcsolat. A régi automatikus felhős firmware-kereső nem indul; USB/helyi OTA marad.
 3. **Idő és rövid hálózati szinkron:** az ESP-NOW megtartása, majd a terrárium óránkénti routerkapcsolata. A routercsatorna és a rádiók együttműködése valódi eszközös próba tárgya.
 4. **Mérési előzmények feltöltése:** a meglévő tízperces adatokhoz egyszerű, ismételt küldést elviselő tárolás és grafikon. Ez még nincs megvalósítva.
 5. **Telefonos firmware-frissítés:** későbbi lépés; addig a meglévő USB/helyi OTA használható.
 
 Minden lépés önmagában használható eredményt adjon. A következő funkció ne legyen feltétele az alapvilágítás működésének.
 
-A LED-szalaghoz később nem lesz USB-hozzáférés. Az OTA-n telepített 1.4.2 ezért BLE-ről indítható, jelszavas karbantartási hotspotot ad, és újrainduláskor tíz percre automatikusan megnyitja. Csatlakozott kliens mellett nyitva marad; a karbantartási ablakban és csatlakozott kliens mellett nem keres másik rádiócsatornát. A felhasználó jóváhagyása után az új firmware-ről egy második teljes OTA és újraindulás is sikeres volt a javított, ütemezett adatküldésű feltöltővel. A BLE-hotspot gomb első visszaigazolása elmaradt; újracsatlakozás után a felhasználó szerint működik. A megszakadás pontos oka nem bizonyított. A hotspot ekkor már aktív volt; kikapcsolt állapotból történő BLE-s bekapcsolást még nem teszteltünk.
+A LED-szalaghoz később nem lesz USB-hozzáférés. Az OTA-n telepített 1.4.3 ezért BLE-ről indítható, jelszavas karbantartási hotspotot ad, és újrainduláskor tíz percre automatikusan megnyitja. Csatlakozott kliens mellett nyitva marad; a karbantartási ablakban és csatlakozott kliens mellett nem keres másik rádiócsatornát. A felhasználó jóváhagyása után az új firmware-ről egy második teljes OTA és újraindulás is sikeres volt a javított, ütemezett adatküldésű feltöltővel. A BLE-hotspot gomb első visszaigazolása elmaradt; újracsatlakozás után a felhasználó szerint működik. A megszakadás pontos oka nem bizonyított. A hotspot ekkor már aktív volt; kikapcsolt állapotból történő BLE-s bekapcsolást még nem teszteltünk.
 
 ## Fejlesztési és ellenőrzési szabályok
 

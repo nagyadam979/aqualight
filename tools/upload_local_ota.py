@@ -195,7 +195,7 @@ def main(argv=None):
         # The challenge request is safe only with independently verified OTA
         # password protection: an unprotected listener could start Update.begin.
         if (args.board != "1ch" or ip != "192.168.4.1" or
-                maintenance.get("version") not in ("1.3.2", "1.4.0", "1.4.1", "1.4.2")):
+                maintenance.get("version") not in ("1.3.2", "1.4.0", "1.4.1", "1.4.2", "1.4.3")):
             raise SystemExit("OTA probe refused: password protection is not verified for this target")
         try:
             result = probe_ota(ip)
