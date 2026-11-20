@@ -164,7 +164,7 @@ esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *c, i2c_master_bus_ha
 esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_device_config_t *c,
                                     i2c_master_dev_handle_t *device) {
   assert(bus == &fake.bus && c->dev_addr_length == I2C_ADDR_BIT_LEN_7);
-  assert(c->device_address == 0x38 && c->scl_speed_hz == 100000 && c->scl_wait_us == 1000);
+  assert(c->device_address == 0x38 && c->scl_speed_hz == 25000 && c->scl_wait_us == 1000);
   *device = &fake.device;
   return take('A').result;
 }

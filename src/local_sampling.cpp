@@ -83,7 +83,9 @@ class Aht20 {
       i2c_device_config_t config = {};
       config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
       config.device_address = Address;
-      config.scl_speed_hz = 100000;
+      // AHT20 permits slower SCL; leave more settling time on the sensor wiring.
+      // The longest transfer is 72 clocks (2.88 ms), below the 10 ms timeout.
+      config.scl_speed_hz = 25000;
       config.scl_wait_us = 1000;
       const esp_err_t error = i2c_master_bus_add_device(bus, &config, &device);
       if (error != ESP_OK) return fail("device_add", "i2c", error);
