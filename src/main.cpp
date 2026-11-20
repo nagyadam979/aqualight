@@ -897,6 +897,23 @@ String maintenanceStatus() {
     status += " temperature="; status += String(sample.temperature, 2);
     status += "C humidity="; status += String(sample.humidity, 2); status += "%RH";
   }
+  char sensorFrameLine[160];
+  int sensorFrameLength;
+  if (!sample.rawFrameSlotId) {
+    sensorFrameLength = snprintf(sensorFrameLine, sizeof(sensorFrameLine),
+        "\r\nsensorFrame slot=%llu rawSlot=0 fresh=%u okay=%u raw=none",
+        static_cast<unsigned long long>(sample.slotId), sample.rawFrameFresh ? 1u : 0u,
+        sample.okay ? 1u : 0u);
+  } else {
+    sensorFrameLength = snprintf(sensorFrameLine, sizeof(sensorFrameLine),
+        "\r\nsensorFrame slot=%llu rawSlot=%llu fresh=%u okay=%u raw=%02X%02X%02X%02X%02X%02X%02X",
+        static_cast<unsigned long long>(sample.slotId),
+        static_cast<unsigned long long>(sample.rawFrameSlotId), sample.rawFrameFresh ? 1u : 0u,
+        sample.okay ? 1u : 0u, sample.rawFrame[0], sample.rawFrame[1], sample.rawFrame[2],
+        sample.rawFrame[3], sample.rawFrame[4], sample.rawFrame[5], sample.rawFrame[6]);
+  }
+  if (sensorFrameLength >= 0 && static_cast<size_t>(sensorFrameLength) < sizeof(sensorFrameLine))
+    status += sensorFrameLine;
   status += "\r\nupdate="; status += ledota::stateJson();
   status += "\r\nmaintenance="; status += maintenance::stateJson();
   status += "\r\ndiagnostics="; status += diagnosticsJson();

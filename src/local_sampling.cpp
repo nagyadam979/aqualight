@@ -104,7 +104,8 @@ class Aht20 {
     uint8_t status = 0;
     if (!write(reset, sizeof(reset), deadline, "soft_reset") || !wait(30, deadline, "reset_wait") ||
         !write(calibrate, sizeof(calibrate), deadline, "calibrate") || !wait(10, deadline, "calibration_wait") ||
-        // AHT20 status 0x71 is the read-address byte, not a write command.
+        // Use a direct status read, as supported by the Adafruit AHTX0 driver.
+        // The previous AHTxx driver instead wrote its 0x71 status command first.
         !receive(&status, 1, deadline, "status_read")) return false;
     lastStatusByte_ = status;
     if (status == 0xff) return fail("status_check", "invalid_status");
