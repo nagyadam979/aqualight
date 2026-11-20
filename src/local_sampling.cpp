@@ -23,8 +23,9 @@ constexpr int TransferTimeoutMs = 10;
 // each) and multiple 10 ms waits inside one synchronous short transfer.
 constexpr uint64_t TransferUs = 180000;
 constexpr uint64_t ReleaseUs = 60000;
-// Five transfers, cold-start/reset/command/conversion waits (231 ms),
-// GPIO and driver setup, and a separately reserved bus release.
+// Five nominal transfers; extra busy polls share the same absolute budget.
+// Cold-start/reset/command/conversion waits (231 ms), GPIO and driver setup,
+// and a separately reserved bus release are also included.
 constexpr uint64_t AttemptUs = 1450000;
 
 portMUX_TYPE snapshotMux = portMUX_INITIALIZER_UNLOCKED;
@@ -101,7 +102,13 @@ class Aht20 {
         !write(calibrate, sizeof(calibrate), deadline, "calibrate") || !wait(10, deadline, "calibration_wait") ||
         // AHT20 status 0x71 is the read-address byte, not a write command.
         !receive(&status, 1, deadline, "status_read")) return false;
+    lastStatusByte_ = status;
     if (status == 0xff) return fail("status_check", "invalid_status");
+    while (status & BusyBit) {
+      if (!waitBusy(deadline) || !receive(&status, 1, deadline, "status_read")) return false;
+      lastStatusByte_ = status;
+      if (status == 0xff) return fail("status_check", "invalid_status");
+    }
     if (!(status & CalibratedBit)) return fail("calibration_check", "uncalibrated");
     return wait(10, deadline, "settle_wait");
   }
@@ -112,6 +119,7 @@ class Aht20 {
     uint8_t data[7];
     if (!write(trigger, sizeof(trigger), deadline, "read_trigger")) return 2;
     if (!wait(81, deadline, "conversion_wait") || !receive(data, sizeof(data), deadline, "read_data")) return 3;
+    lastStatusByte_ = data[0];
     if (data[0] & BusyBit) { fail("busy_check", "busy"); return 1; }
 
     uint8_t crc = 0xff;
@@ -134,12 +142,17 @@ class Aht20 {
   const char *errorOperation() const { return failure_.operation; }
   const char *errorCause() const { return failure_.cause; }
   int32_t errorCode() const { return failure_.espError; }
+  int16_t lastStatusByte() const { return lastStatusByte_; }
 
-  void release() const {
+  struct ResetResult { int32_t error = INT32_MIN; uint32_t durationMs = 0; };
+
+  ResetResult release() const {
     // On failure reset the controller FSM and attempt a finite bus clear
     // (nine SCL pulses on C3, capped by the driver's hardware-clear timeout).
     // An externally held line can remain low after the controller releases it.
-    if (bus) i2c_master_bus_reset(bus);
+    const auto start = nowUs();
+    const int32_t error = bus ? i2c_master_bus_reset(bus) : INT32_MIN;
+    return {error, toMs(nowUs() - start)};
   }
 
  private:
@@ -156,6 +169,15 @@ class Aht20 {
     if (!fits(now, deadline, duration)) return fail(operation, "deadline", ESP_ERR_TIMEOUT);
     waitUntil(now + duration);
     return nowUs() < deadline || fail(operation, "deadline", ESP_ERR_TIMEOUT);
+  }
+
+  bool waitBusy(uint64_t deadline) const {
+    const auto now = nowUs();
+    constexpr uint64_t PollUs = 10000;
+    if (!fits(now, deadline, PollUs + TransferUs))
+      return fail("calibration_busy_wait", "busy_timeout", ESP_ERR_TIMEOUT);
+    waitUntil(now + PollUs);
+    return nowUs() < deadline || fail("calibration_busy_wait", "busy_timeout", ESP_ERR_TIMEOUT);
   }
 
   bool write(const uint8_t *data, size_t size, uint64_t deadline, const char *operation) const {
@@ -177,6 +199,7 @@ class Aht20 {
   i2c_master_dev_handle_t device = nullptr;
   bool poweredUp = false;
   mutable Failure failure_;
+  mutable int16_t lastStatusByte_ = -1;
 };
 
 void captureErrorLines(SensorSnapshot &state, Lines lines) {
@@ -201,11 +224,14 @@ bool attempt(Aht20 &sensor, SensorSnapshot &state, uint64_t deadline) {
       // without clearing it; its ISR can then write through an invalid pointer.
       // Keep the probe result unknown and retain the original failure/lines.
     }
+    state.lastStatusByte = sensor.lastStatusByte();
     state.diagnostics.recordInit(state.ready, state.ready ? 0 : InitFailed,
                                   toMs(end - start), toMs(nowUs()), sensor.errorOperation(),
                                   sensor.errorCause(), sensor.errorCode());
     if (!state.ready) {
-      sensor.release();
+      const auto released = sensor.release();
+      state.lastBusResetErr = released.error;
+      state.lastBusResetMs = released.durationMs;
       return false;
     }
   }
@@ -214,6 +240,7 @@ bool attempt(Aht20 &sensor, SensorSnapshot &state, uint64_t deadline) {
   float temperature = NAN, humidity = NAN;
   uint8_t status = sensor.read(temperature, humidity, deadline);
   const auto end = nowUs();
+  state.lastStatusByte = sensor.lastStatusByte();
   const bool late = status == 0 && end >= deadline;
   if (late) status = 3;
   if (status == 0 && (!std::isfinite(temperature) || !std::isfinite(humidity) ||
@@ -229,7 +256,9 @@ bool attempt(Aht20 &sensor, SensorSnapshot &state, uint64_t deadline) {
                                good || status == InvalidSample ? 0 : late ? ESP_ERR_TIMEOUT : sensor.errorCode());
   state.ready = good;
   if (!good) {
-    sensor.release();
+    const auto released = sensor.release();
+    state.lastBusResetErr = released.error;
+    state.lastBusResetMs = released.durationMs;
     return false;
   }
   state.sampleAt = toMs(end);

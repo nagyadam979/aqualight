@@ -16,7 +16,7 @@ PLATFORM = r'''
 
 using gpio_num_t = int;
 using esp_err_t = int;
-constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 1, ESP_FAIL = 2, ESP_ERR_TIMEOUT = 0x107;
+constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 0x105, ESP_FAIL = -1, ESP_ERR_TIMEOUT = 0x107;
 constexpr int I2C_NUM_0 = 0, I2C_CLK_SRC_DEFAULT = 1, I2C_ADDR_BIT_LEN_7 = 7;
 struct i2c_master_bus_config_t {
   int i2c_port, sda_io_num, scl_io_num, clk_source, glitch_ignore_cnt;
@@ -105,6 +105,17 @@ void init(uint8_t status = 0x18) {
   add('W', {0xba});
   add('W', {0xbe, 0x08, 0x00});
   add('R', {status});
+}
+void initBusyThenReady() {
+  add('W', {0xba});
+  add('W', {0xbe, 0x08, 0x00});
+  add('R', {0x98});
+  add('R', {0x18});
+}
+void initBusyPolls(unsigned count, uint8_t status = 0x98) {
+  add('W', {0xba});
+  add('W', {0xbe, 0x08, 0x00});
+  for (unsigned i = 0; i < count; ++i) add('R', {status});
 }
 void reading(uint8_t status = 0x18, uint32_t rawT = 0x60000, uint32_t rawH = 0xa0000,
              bool badCrc = false, uint64_t readDuration = 1000) {
@@ -222,6 +233,39 @@ int main() {
   for (unsigned i = 0; i < 9; ++i) assert(fake.observed[i].started == timings[i]);
   checkGood(fake.snapshots[0], 1, 238000);
   checkGood(fake.snapshots[1], 2, 5083000);
+  assert(fake.snapshots[0].lastStatusByte == 0x18 && fake.snapshots[0].lastBusResetErr == INT32_MIN);
+
+  // A busy+calibrated status must be polled clear before the one measurement trigger.
+  fake = {};
+  coldStart(); initBusyThenReady(); reading();
+  run();
+  checkGood(fake.snapshots[0], 1, 249000);
+  unsigned statusReads = 0, triggers = 0;
+  for (const auto &call : fake.calls) {
+    if (call.kind == 'R' && call.bytes.size() == 1) ++statusReads;
+    if (call.kind == 'W' && call.bytes == std::vector<uint8_t>{0xac, 0x33, 0x00}) ++triggers;
+  }
+  assert(statusReads == 2 && triggers == 1);
+  assert(fake.snapshots[0].lastStatusByte == 0x18);
+
+  // Repeated real status polls reach each existing attempt deadline with no trigger.
+  // The first attempt allows 96 extra polls after its initial status; the warm retry 106.
+  fake = {};
+  coldStart(); initBusyPolls(97); add('X', {}, ESP_ERR_NOT_FOUND);
+  initBusyPolls(107); add('X', {}, ESP_ERR_NOT_FOUND);
+  run();
+  unsigned stuckTriggers = 0, stuckStatusReads = 0;
+  for (const auto &call : fake.calls) {
+    if (call.kind == 'W' && call.bytes == std::vector<uint8_t>{0xac, 0x33, 0x00}) ++stuckTriggers;
+    if (call.kind == 'R' && call.bytes.size() == 1) ++stuckStatusReads;
+  }
+  const auto stuckBusy = fake.snapshots[0];
+  assert(!stuckBusy.okay && stuckBusy.diagnostics.initFailures == 2 && !stuckBusy.diagnostics.readAttempts);
+  assert(std::string(stuckBusy.diagnostics.lastErrorOp) == "calibration_busy_wait");
+  assert(std::string(stuckBusy.diagnostics.lastErrorCause) == "busy_timeout");
+  assert(stuckBusy.lastStatusByte == 0x98 && stuckTriggers == 0);
+  assert(stuckBusy.lastBusResetErr == ESP_ERR_NOT_FOUND && stuckBusy.lastBusResetMs == 1);
+  assert(stuckStatusReads == 204);
 
   // Bus release flips line levels; diagnostics retain the original failure.
   fake = {};

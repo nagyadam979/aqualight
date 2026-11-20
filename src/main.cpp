@@ -1432,8 +1432,43 @@ void pollBle(uint32_t now) {
 }
 #endif
 
+#if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+void traceSensorFailure(uint32_t now) {
+  static uint64_t tracedFailedSlots = 0;
+  const auto failedSample = aqua::sampling::snapshot();
+  if (failedSample.failedSlots && !failedSample.okay &&
+      failedSample.failedSlots != tracedFailedSlots) {
+    tracedFailedSlots = failedSample.failedSlots;
+    char status[8] = "--";
+    if (failedSample.lastStatusByte >= 0)
+      snprintf(status, sizeof(status), "0x%02X", static_cast<unsigned>(failedSample.lastStatusByte));
+    char reset[24];
+    if (failedSample.lastBusResetErr == INT32_MIN) {
+      snprintf(reset, sizeof(reset), "none");
+    } else {
+      snprintf(reset, sizeof(reset), "%ld/%lums",
+          static_cast<long>(failedSample.lastBusResetErr),
+          static_cast<unsigned long>(failedSample.lastBusResetMs));
+    }
+    char trace[128];
+    const int length = snprintf(trace, sizeof(trace),
+        "[AHT20] ms=%lu slot=%llu op=%s err=%ld st=%s reset=%s\n",
+        static_cast<unsigned long>(now),
+        static_cast<unsigned long long>(failedSample.slotId),
+        failedSample.diagnostics.lastErrorOp,
+        static_cast<long>(failedSample.diagnostics.lastErrorEspErr),
+        status, reset);
+    if (Serial && length > 0 && static_cast<size_t>(length) < sizeof(trace) &&
+        Serial.availableForWrite() >= length) {
+      Serial.write(reinterpret_cast<const uint8_t *>(trace), static_cast<size_t>(length));
+    }
+  }
+}
+#endif
+
 void pollUsbStatus(uint32_t now) {
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+  traceSensorFailure(now);
   static aqua::UsbStatusRequest parser;
   static bool pending = false;
   static uint32_t requestedAt = 0;

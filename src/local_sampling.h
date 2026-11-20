@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <climits>
 #include <cstdint>
 
 #include "diagnostics.h"
@@ -13,6 +14,9 @@ struct SensorSnapshot {
   uint32_t sampleAt = 0;
   SensorDiagnostics diagnostics;
   int probe = -1;
+  int16_t lastStatusByte = -1;
+  int32_t lastBusResetErr = INT32_MIN;
+  uint32_t lastBusResetMs = 0;
   bool sdaHigh = true, sclHigh = true;
   bool firstSdaHigh = false, firstSclHigh = false;
   bool lastSdaHigh = false, lastSclHigh = false;
