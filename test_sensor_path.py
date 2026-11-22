@@ -19,6 +19,8 @@ using esp_err_t = int;
 constexpr int ESP_OK = 0, ESP_ERR_NOT_FOUND = 0x105, ESP_FAIL = -1,
               ESP_ERR_INVALID_STATE = 0x103, ESP_ERR_TIMEOUT = 0x107;
 constexpr int I2C_NUM_0 = 0, I2C_CLK_SRC_DEFAULT = 1, I2C_ADDR_BIT_LEN_7 = 7;
+constexpr int GPIO_MODE_INPUT_OUTPUT_OD = 1;
+constexpr int GPIO_PULLUP_ONLY = 1;
 struct i2c_master_bus_config_t {
   int i2c_port, sda_io_num, scl_io_num, clk_source, glitch_ignore_cnt;
   struct { bool enable_internal_pullup; } flags;
@@ -29,8 +31,13 @@ struct i2c_device_config_t {
 using i2c_master_bus_handle_t = int *;
 using i2c_master_dev_handle_t = int *;
 int gpio_get_level(gpio_num_t);
+esp_err_t gpio_set_direction(gpio_num_t, int);
+esp_err_t gpio_set_pull_mode(gpio_num_t, int);
+esp_err_t gpio_set_level(gpio_num_t, int);
 esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *, i2c_master_bus_handle_t *);
 esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t, const i2c_device_config_t *, i2c_master_dev_handle_t *);
+esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t);
+esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t);
 esp_err_t i2c_master_transmit(i2c_master_dev_handle_t, const uint8_t *, size_t, int);
 esp_err_t i2c_master_receive(i2c_master_dev_handle_t, uint8_t *, size_t, int);
 esp_err_t i2c_master_probe(i2c_master_bus_handle_t, uint16_t, int);
@@ -40,6 +47,7 @@ inline void esp_log_level_set(const char *tag, int level) {
   assert(std::strcmp(tag, "i2c.master") == 0 && level == ESP_LOG_NONE);
 }
 int64_t esp_timer_get_time();
+void esp_rom_delay_us(uint32_t);
 using TickType_t = uint32_t;
 constexpr uint32_t configTICK_RATE_HZ = 1000;
 void vTaskDelay(TickType_t ticks);
@@ -86,6 +94,10 @@ struct Scenario {
   std::vector<SensorSnapshot> beforeTriggers;
   unsigned index = 0, stopAfter = 1;
   int sda = 1, scl = 1, bus = 0, device = 0, sclPin = 3;
+  bool gpioActive = false, gpioSdaDriveLow = false, gpioSclDriveLow = false;
+  int externalSda = 1, externalScl = 1, releaseSdaAfterPulses = 1, sclRiseCount = 0;
+  std::vector<std::pair<int, int>> gpioLevels, gpioDirections;
+  std::vector<std::pair<int, int>> gpioPullModes;
 } fake;
 
 void add(char kind, std::initializer_list<uint8_t> bytes = {}, int result = ESP_OK,
@@ -98,8 +110,10 @@ const Call &take(char kind) {
   const auto &call = fake.calls[fake.index++];
   assert(call.kind == kind);
   fake.now += call.duration;
-  fake.sda = call.sda;
-  fake.scl = call.scl;
+  if (kind != 'D' && kind != 'B') {
+    fake.sda = call.sda;
+    fake.scl = call.scl;
+  }
   return call;
 }
 void coldStart() { add('O'); add('A'); }
@@ -145,10 +159,11 @@ void reading(uint8_t status = 0x18, uint32_t rawT = 0x60000, uint32_t rawH = 0xa
 }
 void badInit() {
   add('W', {0xba}, ESP_FAIL, 1000, 0, 1);
-  add('X', {}, ESP_OK, 1000, 1, 0);
+  add('D'); add('B');
 }
 
 int64_t esp_timer_get_time() { return fake.now; }
+void esp_rom_delay_us(uint32_t us) { fake.now += us; }
 void vTaskDelay(TickType_t ticks) {
   assert(ticks > 0);
   fake.now += uint64_t(ticks) * 1000;
@@ -162,9 +177,48 @@ int gpio_get_level(gpio_num_t pin) {
   assert(pin == 1 || pin == fake.sclPin);
   return pin == 1 ? fake.sda : fake.scl;
 }
+esp_err_t gpio_set_direction(gpio_num_t pin, int mode) {
+  assert((pin == 1 || pin == fake.sclPin) && mode == GPIO_MODE_INPUT_OUTPUT_OD);
+  fake.gpioDirections.push_back({pin, mode});
+  if (!fake.gpioActive) {
+    fake.externalSda = fake.sda;
+    fake.externalScl = fake.scl;
+    fake.gpioSdaDriveLow = fake.gpioSclDriveLow = false;
+    fake.sclRiseCount = 0;
+    fake.gpioActive = true;
+  }
+  return ESP_OK;
+}
+esp_err_t gpio_set_pull_mode(gpio_num_t pin, int mode) {
+  assert(fake.gpioActive && (pin == 1 || pin == fake.sclPin) && mode == GPIO_PULLUP_ONLY);
+  fake.gpioPullModes.push_back({pin, mode});
+  return ESP_OK;
+}
+esp_err_t gpio_set_level(gpio_num_t pin, int level) {
+  assert((pin == 1 || pin == fake.sclPin) && (level == 0 || level == 1));
+  fake.gpioLevels.push_back({pin, level});
+  if (!fake.gpioActive) return ESP_OK;
+  if (pin == 1) {
+    fake.gpioSdaDriveLow = level == 0;
+    fake.sda = fake.gpioSdaDriveLow ? 0 : fake.externalSda;
+  } else {
+    const int before = fake.scl;
+    fake.gpioSclDriveLow = level == 0;
+    fake.scl = fake.gpioSclDriveLow ? 0 : fake.externalScl;
+    if (before == 0 && fake.scl == 1) {
+      ++fake.sclRiseCount;
+      if (fake.releaseSdaAfterPulses > 0 && fake.sclRiseCount >= fake.releaseSdaAfterPulses) {
+        fake.externalSda = 1;
+        if (!fake.gpioSdaDriveLow) fake.sda = 1;
+      }
+    }
+  }
+  return ESP_OK;
+}
 esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *c, i2c_master_bus_handle_t *bus) {
   assert(c->i2c_port == I2C_NUM_0 && c->sda_io_num == 1 && c->scl_io_num == fake.sclPin);
   assert(c->clk_source == I2C_CLK_SRC_DEFAULT && c->flags.enable_internal_pullup);
+  fake.gpioActive = false;
   *bus = &fake.bus;
   return take('O').result;
 }
@@ -204,6 +258,14 @@ esp_err_t i2c_master_probe(i2c_master_bus_handle_t bus, uint16_t addr, int timeo
 esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t bus) {
   assert(bus == &fake.bus);
   return take('X').result;
+}
+esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t device) {
+  assert(device == &fake.device);
+  return take('D').result;
+}
+esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t bus) {
+  assert(bus == &fake.bus);
+  return take('B').result;
 }
 
 struct Stop {};
@@ -294,10 +356,10 @@ int main() {
     const auto retainedFrame = measurementFrame(0x3c, 0x50000, 0x70000, true);
     coldStart(); init();
     reading(0x1c, 0x60000, 0xa0000, true, 1000, sda, scl);
-    add('X', {}, ESP_ERR_INVALID_STATE);
+    add('D', {}, ESP_ERR_INVALID_STATE);
     init();
     reading(0x3c, 0x50000, 0x70000, true, 1000, sda, scl);
-    add('X', {}, ESP_ERR_INVALID_STATE);
+    add('D', {}, ESP_ERR_INVALID_STATE);
     run();
     const auto retainedCrcFrame = fake.snapshots[0];
     assert(!retainedCrcFrame.okay && !retainedCrcFrame.ready);
@@ -305,16 +367,97 @@ int main() {
     assert(retainedCrcFrame.lastBusResetErr == ESP_ERR_INVALID_STATE);
     assert(retainedCrcFrame.rawFrameFresh && retainedCrcFrame.rawFrameSlotId == 1);
     assert(std::equal(retainedCrcFrame.rawFrame, retainedCrcFrame.rawFrame + 7, retainedFrame.begin()));
-    assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'X'; }) == 2);
+    assert(fake.gpioDirections.empty() && fake.gpioLevels.empty());
   }
 
-  // CRC failure with a low bus line keeps the established recovery path.
+  // If SCL never rises within its bound, recovery releases both pins and
+  // records the timeout before the fresh retry rebuilds the I2C handles.
   fake = {};
-  coldStart(); init(); reading(0x1c, 0x60000, 0xa0000, true, 1000, 1, 0); add('X');
-  init(); reading();
+  coldStart(); init(); reading(0x1c, 0x60000, 0xa0000, true, 1000, 1, 0);
+  add('D'); add('B'); coldStart(); init(); reading();
   run();
   assert(fake.snapshots[0].okay && fake.snapshots[0].validSlots == 1);
-  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'X'; }) == 1);
+  assert(fake.snapshots[0].lastBusResetErr == ESP_ERR_TIMEOUT);
+  assert(fake.sclRiseCount == 0 && fake.gpioDirections.size() == 2 && fake.gpioPullModes.size() == 2);
+
+  // An all-high bus after a transport failure gets only the explicit STOP,
+  // with no nine-clock clear.
+  fake = {};
+  coldStart(); init();
+  add('W', {0xac, 0x33, 0x00}); add('R', {0x1c}, ESP_FAIL);
+  add('D'); add('B'); coldStart(); init(); reading();
+  run();
+  assert(fake.snapshots[0].okay && fake.snapshots[0].lastBusResetErr == ESP_OK);
+  assert(fake.sclRiseCount == 1 && fake.gpioDirections.size() == 2);
+  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'X'; }) == 0);
+
+  // A transport error with SDA held low is cleared after successful driver
+  // teardown; STOP follows the third SCL pulse that releases SDA.
+  fake = {};
+  fake.releaseSdaAfterPulses = 3;
+  coldStart(); init();
+  add('W', {0xac, 0x33, 0x00}); add('R', {0x1c}, ESP_FAIL, 1000, 0, 1);
+  add('D'); add('B'); coldStart(); init(); reading();
+  run();
+  assert(fake.snapshots[0].okay && fake.snapshots[0].lastBusResetErr == ESP_OK);
+  assert(fake.sclRiseCount == 4 && fake.gpioDirections.size() == 2 && fake.gpioPullModes.size() == 2);
+  assert(fake.gpioDirections[0] == std::make_pair(1, GPIO_MODE_INPUT_OUTPUT_OD));
+  assert(fake.gpioDirections[1] == std::make_pair(fake.sclPin, GPIO_MODE_INPUT_OUTPUT_OD));
+  assert(fake.gpioPullModes[0] == std::make_pair(1, GPIO_PULLUP_ONLY));
+  assert(fake.gpioPullModes[1] == std::make_pair(fake.sclPin, GPIO_PULLUP_ONLY));
+  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'O'; }) == 2);
+  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'A'; }) == 2);
+  const std::vector<std::pair<int, int>> stopTail{
+    {fake.sclPin, 0}, {1, 0}, {fake.sclPin, 1}, {1, 1}, {1, 1}, {fake.sclPin, 1}
+  };
+  assert(fake.gpioLevels.size() >= stopTail.size());
+  assert(std::equal(stopTail.begin(), stopTail.end(), fake.gpioLevels.end() - stopTail.size()));
+  assert(!fake.gpioSdaDriveLow && !fake.gpioSclDriveLow);
+
+  // SDA still held after nine pulses aborts before STOP and leaves both pins
+  // released; the next attempt reconstructs the handles and can read again.
+  fake = {};
+  fake.releaseSdaAfterPulses = 0;
+  coldStart(); init();
+  add('W', {0xac, 0x33, 0x00}); add('R', {0x1c}, ESP_FAIL, 1000, 0, 1);
+  add('D'); add('B'); coldStart(); init(); reading();
+  run();
+  assert(fake.snapshots[0].okay && fake.snapshots[0].lastBusResetErr == ESP_ERR_INVALID_STATE);
+  assert(fake.sclRiseCount == 9 && !fake.gpioSdaDriveLow && !fake.gpioSclDriveLow);
+  assert(std::count(fake.gpioLevels.begin(), fake.gpioLevels.end(), std::make_pair(1, 0)) == 0);
+
+  // A failed device removal aborts before GPIO ownership changes; existing
+  // handles remain usable for the warm retry.
+  fake = {};
+  coldStart(); init();
+  add('W', {0xac, 0x33, 0x00}); add('R', {0x1c}, ESP_FAIL, 1000, 0, 1);
+  add('D', {}, ESP_ERR_INVALID_STATE); init(); reading();
+  run();
+  assert(fake.snapshots[0].okay && fake.snapshots[0].lastBusResetErr == ESP_ERR_INVALID_STATE);
+  assert(fake.gpioDirections.empty() && fake.gpioPullModes.empty());
+
+  // If device removal succeeds but bus deletion fails, keep the bus handle and
+  // attach only a new device on retry. Do not hand pins to GPIO.
+  fake = {};
+  coldStart(); init();
+  add('W', {0xac, 0x33, 0x00}); add('R', {0x1c}, ESP_FAIL, 1000, 0, 1);
+  add('D'); add('B', {}, ESP_ERR_INVALID_STATE); add('A'); init(); reading();
+  run();
+  assert(fake.snapshots[0].okay && fake.snapshots[0].lastBusResetErr == ESP_ERR_INVALID_STATE);
+  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'O'; }) == 1);
+  assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) { return call.kind == 'A'; }) == 2);
+  assert(fake.gpioDirections.empty() && fake.gpioPullModes.empty());
+
+  // Teardown can exhaust the absolute 110 ms release budget. In that case no
+  // GPIO clock/STOP sequence is started, and the fixed sampling grid remains.
+  fake = {};
+  coldStart(); init();
+  add('W', {0xac, 0x33, 0x00}); add('R', {0x1c}, ESP_FAIL, 1000, 0, 1);
+  add('D', {}, ESP_OK, 1000); add('B', {}, ESP_OK, 109000); coldStart(); init(); reading();
+  run();
+  assert(fake.snapshots[0].okay && fake.snapshots[0].lastBusResetErr == ESP_ERR_TIMEOUT);
+  assert(fake.gpioDirections.empty() && fake.gpioPullModes.empty());
+  assert(fake.snapshots[0].slotId == 1 && fake.snapshots[0].completedUs < 5000000);
   assert(std::count_if(fake.calls.begin(), fake.calls.end(), [](const Call &call) {
     return call.kind == 'W' && call.bytes == std::vector<uint8_t>{0xba};
   }) == 2);
@@ -323,7 +466,8 @@ int main() {
   // previous frame; its old slot ID remains available with freshness cleared.
   fake = {};
   coldStart(); init(); reading();
-  add('W', {0xac, 0x33, 0x00}); add('R', {0x1c, 0xaa}, ESP_FAIL); add('X'); badInit();
+  add('W', {0xac, 0x33, 0x00}); add('R', {0x1c, 0xaa}, ESP_FAIL);
+  add('D'); add('B'); coldStart(); badInit();
   run(2);
   const auto partialRead = fake.snapshots[1];
   assert(!partialRead.rawFrameFresh && partialRead.rawFrameSlotId == 1);
@@ -346,8 +490,8 @@ int main() {
   // The 220 ms transfer admission guard and 10 ms poll interval bound the
   // status polls within each unchanged attempt deadline.
   fake = {};
-  coldStart(); initBusyPolls(94); add('X', {}, ESP_ERR_NOT_FOUND);
-  initBusyPolls(103); add('X', {}, ESP_ERR_NOT_FOUND);
+  coldStart(); initBusyPolls(89); add('X', {}, ESP_ERR_NOT_FOUND);
+  initBusyPolls(98); add('X', {}, ESP_ERR_NOT_FOUND);
   run();
   unsigned stuckTriggers = 0, stuckStatusReads = 0;
   for (const auto &call : fake.calls) {
@@ -360,37 +504,37 @@ int main() {
   assert(std::string(stuckBusy.diagnostics.lastErrorCause) == "busy_timeout");
   assert(stuckBusy.lastStatusByte == 0x98 && stuckTriggers == 0);
   assert(stuckBusy.lastBusResetErr == ESP_ERR_NOT_FOUND && stuckBusy.lastBusResetMs == 1);
-  assert(stuckStatusReads == 197);
+  assert(stuckStatusReads == 187);
 
   // Bus release flips line levels; diagnostics retain the original failure.
   fake = {};
-  coldStart(); badInit(); badInit(); init(); reading();
+  coldStart(); badInit(); coldStart(); badInit(); coldStart(); init(); reading();
   run(2);
   const auto failedInit = fake.snapshots[0];
   assert(!failedInit.ready && !failedInit.okay && !failedInit.sampled);
   assert(failedInit.failedSlots == 1 && failedInit.diagnostics.initFailures == 2);
   assert(failedInit.diagnostics.readAttempts == 0 && failedInit.probe == -1);
-  assert(failedInit.diagnostics.lastStatus == 253 && failedInit.diagnostics.lastInitMs == 1);
+  assert(failedInit.diagnostics.lastStatus == 253 && failedInit.diagnostics.lastInitMs == 3);
   assert(std::string(failedInit.diagnostics.firstErrorPhase) == "init");
   assert(std::string(failedInit.diagnostics.lastErrorOp) == "soft_reset");
   assert(std::string(failedInit.diagnostics.lastErrorCause) == "i2c");
   assert(failedInit.diagnostics.lastErrorEspErr == ESP_FAIL);
   assert(!failedInit.firstSdaHigh && failedInit.firstSclHigh);
   assert(!failedInit.lastSdaHigh && failedInit.lastSclHigh);
-  assert(failedInit.sdaHigh && !failedInit.sclHigh);
-  checkGood(fake.snapshots[1], 2, 5136000);
+  assert(failedInit.sdaHigh && failedInit.sclHigh);
+  checkGood(fake.snapshots[1], 2, 5138050);
   assert(fake.snapshots[1].probe == -1 && fake.snapshots[1].diagnostics.consecutiveFailures == 0);
 
   // A subsequent init failure uses its own status and preserves the first CRC error and line pair.
   fake = {};
-  coldStart(); init(); reading(0x18, 0x60000, 0xa0000, true, 1000, 1, 0); add('X'); badInit();
-  init(); reading();
+  coldStart(); init(); reading(0x18, 0x60000, 0xa0000, true, 1000, 1, 0);
+  add('D'); add('B'); coldStart(); badInit(); coldStart(); init(); reading();
   run(2);
   const auto failedRead = fake.snapshots[0];
   assert(!failedRead.okay && !failedRead.ready && !failedRead.sampled);
   assert(std::isnan(failedRead.temperature) && std::isnan(failedRead.humidity));
   assert(failedRead.diagnostics.firstErrorStatus == 4 && failedRead.diagnostics.lastErrorStatus == 253);
-  assert(failedRead.diagnostics.firstErrorAt == 238 && failedRead.diagnostics.lastErrorAt == 240);
+  assert(failedRead.diagnostics.firstErrorAt == 238 && failedRead.diagnostics.lastErrorAt == 248);
   assert(std::string(failedRead.diagnostics.firstErrorPhase) == "read");
   assert(std::string(failedRead.diagnostics.lastErrorPhase) == "init");
   assert(failedRead.firstSdaHigh && !failedRead.firstSclHigh);
@@ -403,14 +547,14 @@ int main() {
   fake = {};
   coldStart(); init();
   add('W', {0xac, 0x33, 0x00});
-  add('R', {}, ESP_FAIL, 1000, 0, 1); add('X'); badInit();
-  init(); reading();
+  add('R', {}, ESP_FAIL, 1000, 0, 1); add('D'); add('B'); coldStart(); badInit();
+  coldStart(); init(); reading();
   run(2);
   assert(!fake.snapshots[0].okay && fake.snapshots[0].probe == -1);
   assert(fake.snapshots[0].diagnostics.firstErrorStatus == 3);
   assert(fake.snapshots[0].diagnostics.lastErrorStatus == 253);
   assert(!fake.snapshots[0].firstSdaHigh && fake.snapshots[0].firstSclHigh);
-  checkGood(fake.snapshots[1], 2, 5136000);
+  checkGood(fake.snapshots[1], 2, 5138050);
 
   // One retry is allowed and successful retry yields one valid slot, even after a bad reading.
   fake = {};
@@ -434,8 +578,9 @@ int main() {
   // Preserve a low-level receive error and local busy/calibration causes separately.
   fake = {};
   coldStart();
-  add('W', {0xba}); add('W', {0xbe, 0x08, 0x00}); add('R', {}, ESP_FAIL); add('X');
-  add('W', {0xba}); add('W', {0xbe, 0x08, 0x00}); add('R', {}, ESP_FAIL); add('X');
+  add('W', {0xba}); add('W', {0xbe, 0x08, 0x00}); add('R', {}, ESP_FAIL); add('D'); add('B');
+  coldStart();
+  add('W', {0xba}); add('W', {0xbe, 0x08, 0x00}); add('R', {}, ESP_FAIL); add('D'); add('B');
   run();
   assert(std::string(fake.snapshots[0].diagnostics.lastErrorOp) == "status_read");
   assert(std::string(fake.snapshots[0].diagnostics.lastErrorCause) == "i2c");
@@ -470,8 +615,8 @@ int main() {
     fake = {};
     fake.wakeAt[5000000] = 8450000 - slack;
     coldStart(); init(); reading();
-    add('W', {0xac, 0x33, 0x00}, ESP_FAIL, 60000); add('X', {}, ESP_OK, 40000);
-    if (slack) { init(); reading(); }
+    add('W', {0xac, 0x33, 0x00}, ESP_FAIL, 60000); add('D', {}, ESP_OK, 1000); add('B', {}, ESP_OK, 38985);
+    if (slack) { coldStart(); init(); reading(); }
     run(2);
     assert(fake.snapshots[1].okay == (slack == 1));
     assert(fake.snapshots[1].slotId == 2);
@@ -533,14 +678,15 @@ int main() {
     assert(fake.snapshots.back().missedSlots == 0 && fake.snapshots.back().diagnostics.initAttempts == 1);
   }
   fake = {};
-  coldStart();
   for (unsigned i = 0; i < 120; ++i) {
+    coldStart();
     badInit();
+    coldStart();
     badInit();
   }
   run(120);
   const auto unavailable = fake.snapshots.back();
-  assert(unavailable.completedUs == 119 * 5000000ULL + 4000);
+  assert(unavailable.completedUs == 119 * 5000000ULL + 11000);
   assert(unavailable.failedSlots == 120 && unavailable.validSlots == 0 && unavailable.missedSlots == 0);
   assert(unavailable.diagnostics.initFailures == 240 && !unavailable.sampled);
   std::puts("PASS production sensor worker: AHT20 timing/CRC, status read without 0x71 payload, I2C/deadline/busy/calibration diagnostics, fixed grid, release/retry deadlines, missed slots, millis wrap");
@@ -550,7 +696,7 @@ int main() {
 with tempfile.TemporaryDirectory(prefix="aqualight-sensor-path-") as directory:
     temp = Path(directory)
     (temp / "platform.h").write_text(PLATFORM)
-    for name in ("driver/gpio.h", "driver/i2c_master.h", "esp_err.h", "esp_log.h", "esp_timer.h",
+    for name in ("driver/gpio.h", "driver/i2c_master.h", "esp_err.h", "esp_log.h", "esp_timer.h", "esp_rom_sys.h",
                  "freertos/FreeRTOS.h", "freertos/task.h"):
         stub = temp / name
         stub.parent.mkdir(parents=True, exist_ok=True)

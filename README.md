@@ -1,5 +1,7 @@
 # AquaLight
 
+**Aktuális átadás (2026. november 22.):** [teljes állapot, nyitott hibák és folytatás](docs/ATADAS-2026-11-22.md). Az utolsó igazolt verziók: terrárium 1.4.10, szalag 1.4.3; a GPIO-s szenzorkontroll nincs telepítve.
+
 A [2026. november 19-i napzáró átadás](docs/NAPZARO-2026-11-19.md) rögzíti a tényleges eszközállapotot, teszteket és nyitott kérdéseket.
 
 Az új, kétboardos rendszer fejlesztői átadása a [kommunikációs és megvalósítási tervben](KOMMUNIKACIOS_TERV.md) található. A korábbi terv modelljei az archivált, szigorúbb követelményeket vizsgálják.
@@ -7,6 +9,8 @@ Az új, kétboardos rendszer fejlesztői átadása a [kommunikációs és megval
 **2026. november 20.:** a szalag hosszabb időre eltűnt BLE-n, és a reggeli világítás elmaradt. Az 1.4.3 helyreállítási javítás a szalagon OTA-n telepítve; az ismételt OTA és a terráriumtól kapott idővel történő AUTO-folytatás is igazolt. Az éjszakai kiesés kiváltó oka és a tartós BLE-stabilitás még nem bizonyított. [Vizsgálat és ellenőrzések](docs/INCIDENS-2026-11-20.md).
 
 **Nyitott hiba – a BLE-kapcsolat nem stabil:** a felhasználó utolsó visszajelzése szerint gyorsan megszakad. Az átmenetileg sikeres kapcsolódás és a nulla hibaszámláló nem igazolja a tartós működést. Következő feladat ennek reprodukálása és javítása; a kiváltó ok még ismeretlen.
+
+**Előkészített, nem telepített változás:** GPIO-alapú I²C-buszhelyreállítás; helyi szenzorteszt és ESP32-C3 fordítási egység ellenőrizve. Teljes build és hardveres próba még hátravan. A szenzor- és BLE-hiba nyitott. [Részletek](docs/INCIDENS-2026-11-20.md).
 
 **Aktuális üzemi firmware: terrárium 1.4.10, LED-szalag 1.4.3.** A PWM és az AHT20 külön helyi feladatban fut. Az AUTO mindkét üzemi profilon érvényes idő után az aznapi mentett programot folytatja, újraindítás után is. Idő nélkül 0% a kimenet. A kézi felülbírálás újrainduláskor OFF-ra vált, a fényerőértékek és görbék megmaradnak. A közvetlen BLE-kezelés integrálva van; az óránkénti felhős mérésfeltöltés további fejlesztés. A dokumentum későbbi verziózott részei korábbi kiadásokat is leírnak. [Aktuális egyszerűsített terv](KOMMUNIKACIOS_TERV.md)
 

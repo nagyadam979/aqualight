@@ -1,5 +1,7 @@
 # AquaLight – egyszerű működési terv
 
+**Aktuális átadás (2026. november 22.):** [teljes állapot, nyitott hibák és folytatás](docs/ATADAS-2026-11-22.md). Az utolsó igazolt verziók: terrárium 1.4.10, szalag 1.4.3; a GPIO-s szenzorkontroll nincs telepítve.
+
 Frissítve: 2026. november 20.
 
 ## Alapelv

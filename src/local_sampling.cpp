@@ -4,10 +4,12 @@
 #include <driver/i2c_master.h>
 #include <esp_err.h>
 #include <esp_log.h>
+#include <esp_rom_sys.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include <algorithm>
 #include <cstring>
 
 namespace aqua::sampling {
@@ -25,7 +27,7 @@ constexpr int TransferTimeoutMs = 50;
 // SCL wait, and a 50 ms transfer timeout. Reserve 220 ms before a transfer
 // for admission; this is a guard estimate, not a hard wall-clock bound.
 constexpr uint64_t TransferUs = 220000;
-constexpr uint64_t ReleaseUs = 60000;
+constexpr uint64_t ReleaseUs = 110000;
 // Five nominal transfers; extra busy polls share the same absolute budget.
 // Cold-start/reset/command/conversion waits (231 ms), GPIO and driver setup,
 // and a separately reserved bus release are also included.
@@ -156,17 +158,150 @@ class Aht20 {
 
   struct ResetResult { int32_t error = INT32_MIN; uint32_t durationMs = 0; };
 
-  ResetResult release() const {
-    // On failure reset the controller FSM and attempt a finite bus clear
-    // (nine SCL pulses on C3, capped by the driver's hardware-clear timeout).
-    // An externally held line can remain low after the controller releases it.
-    const auto start = nowUs();
-    const int32_t error = bus ? i2c_master_bus_reset(bus) : INT32_MIN;
+  ResetResult release() {
+    const uint64_t start = nowUs();
+    const uint64_t deadline = start + ReleaseUs;
+    const Lines initialLines = lines();
+    const bool transportFailure = std::strcmp(failure_.cause, "i2c") == 0;
+
+    // Keep the existing FSM reset for local/protocol failures on an idle bus.
+    // Transport errors and low lines instead need the GPIO recovery sequence:
+    // the C3 hardware bus-clear generates clocks but no explicit STOP.
+    if (!transportFailure && initialLines.sda && initialLines.scl) {
+      const esp_err_t error = bus ? i2c_master_bus_reset(bus) : ESP_ERR_INVALID_STATE;
+      return {error, toMs(nowUs() - start)};
+    }
+
+    if (!bus) return {ESP_ERR_INVALID_STATE, toMs(nowUs() - start)};
+    if (device) {
+      const esp_err_t error = i2c_master_bus_rm_device(device);
+      if (error != ESP_OK) return {error, toMs(nowUs() - start)};
+      device = nullptr;
+    }
+    const esp_err_t deleteError = i2c_del_master_bus(bus);
+    if (deleteError != ESP_OK) return {deleteError, toMs(nowUs() - start)};
+    bus = nullptr;
+
+    // Teardown is required to quiesce the peripheral, but may itself consume
+    // the release budget. Never start GPIO clocks after the absolute deadline.
+    const esp_err_t error = nowUs() < deadline ? recoverGpioBus(deadline) : ESP_ERR_TIMEOUT;
     return {error, toMs(nowUs() - start)};
   }
 
  private:
   struct Failure { const char *operation = "", *cause = ""; int32_t espError = 0; };
+
+  static constexpr uint32_t GpioHalfPeriodUs = 5;
+  static constexpr uint32_t SclStretchLimitUs = 5000;
+
+  bool waitForSclHigh(uint64_t deadline) const {
+    const uint64_t localDeadline = std::min(deadline, nowUs() + SclStretchLimitUs);
+    while (nowUs() < localDeadline) {
+      if (gpio_get_level(scl)) return true;
+      esp_rom_delay_us(GpioHalfPeriodUs);
+    }
+    return gpio_get_level(scl) != 0 && nowUs() < deadline;
+  }
+
+  esp_err_t recoverGpioBus(uint64_t deadline) const {
+    // Preload released levels before enabling open-drain output. Never drive
+    // either bus line high, and touch no GPIO other than SDA/SCL.
+    esp_err_t error = gpio_set_level(sda, 1);
+    if (error == ESP_OK) error = gpio_set_level(scl, 1);
+    if (error == ESP_OK) error = gpio_set_direction(sda, GPIO_MODE_INPUT_OUTPUT_OD);
+    if (error == ESP_OK) error = gpio_set_direction(scl, GPIO_MODE_INPUT_OUTPUT_OD);
+    if (error == ESP_OK) error = gpio_set_pull_mode(sda, GPIO_PULLUP_ONLY);
+    if (error == ESP_OK) error = gpio_set_pull_mode(scl, GPIO_PULLUP_ONLY);
+    if (error != ESP_OK) {
+      gpio_set_level(sda, 1);
+      gpio_set_level(scl, 1);
+      return error;
+    }
+
+    auto releaseLines = [this]() {
+      gpio_set_level(sda, 1);
+      gpio_set_level(scl, 1);
+    };
+    if (nowUs() >= deadline) {
+      releaseLines();
+      return ESP_ERR_TIMEOUT;
+    }
+
+    Lines state = lines();
+    if (!state.sda) {
+      bool sdaReleased = false;
+      for (unsigned pulse = 0; pulse < 9 && nowUs() < deadline; ++pulse) {
+        const uint64_t pulsesRemaining = 9 - pulse;
+        const uint64_t worstCaseRemaining =
+            pulsesRemaining * (SclStretchLimitUs + 2 * GpioHalfPeriodUs) +
+            SclStretchLimitUs + 3 * GpioHalfPeriodUs;
+        if (!fits(nowUs(), deadline, worstCaseRemaining)) {
+          releaseLines();
+          return ESP_ERR_TIMEOUT;
+        }
+        gpio_set_level(scl, 0);
+        gpio_set_level(sda, 1);
+        esp_rom_delay_us(GpioHalfPeriodUs);
+        if (nowUs() >= deadline) {
+          releaseLines();
+          return ESP_ERR_TIMEOUT;
+        }
+        gpio_set_level(scl, 1);
+        if (!waitForSclHigh(deadline)) {
+          releaseLines();
+          return ESP_ERR_TIMEOUT;
+        }
+        esp_rom_delay_us(GpioHalfPeriodUs);
+        if (nowUs() >= deadline) {
+          releaseLines();
+          return ESP_ERR_TIMEOUT;
+        }
+        state = lines();
+        if (state.sda) {
+          sdaReleased = true;
+          break;
+        }
+      }
+      if (!sdaReleased) {
+        releaseLines();
+        return nowUs() >= deadline ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_STATE;
+      }
+    } else if (!state.scl && !waitForSclHigh(deadline)) {
+      releaseLines();
+      return ESP_ERR_TIMEOUT;
+    }
+
+    // STOP: hold both low while SCL is low, release SCL and wait for the
+    // actual high level, then release SDA. This also covers an all-high bus
+    // without sending unnecessary recovery clocks.
+    if (!fits(nowUs(), deadline, SclStretchLimitUs + 3 * GpioHalfPeriodUs)) {
+      releaseLines();
+      return ESP_ERR_TIMEOUT;
+    }
+    gpio_set_level(scl, 0);
+    gpio_set_level(sda, 0);
+    esp_rom_delay_us(GpioHalfPeriodUs);
+    if (nowUs() >= deadline) {
+      releaseLines();
+      return ESP_ERR_TIMEOUT;
+    }
+    gpio_set_level(scl, 1);
+    if (!waitForSclHigh(deadline)) {
+      releaseLines();
+      return ESP_ERR_TIMEOUT;
+    }
+    esp_rom_delay_us(GpioHalfPeriodUs);
+    if (nowUs() >= deadline) {
+      releaseLines();
+      return ESP_ERR_TIMEOUT;
+    }
+    gpio_set_level(sda, 1);
+    esp_rom_delay_us(GpioHalfPeriodUs);
+    state = lines();
+    releaseLines();
+    if (nowUs() >= deadline) return ESP_ERR_TIMEOUT;
+    return state.sda && state.scl ? ESP_OK : ESP_ERR_INVALID_STATE;
+  }
 
   bool fail(const char *operation, const char *cause, int32_t espError = 0) const {
     failure_ = {operation, cause, espError};
