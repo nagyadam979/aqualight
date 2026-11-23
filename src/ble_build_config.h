@@ -13,6 +13,6 @@
 #define CONFIG_BT_NIMBLE_ROLE_OBSERVER 0
 #undef CONFIG_BT_NIMBLE_MAX_CONNECTIONS
 #define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 1
-// Peripheral + broadcaster, pairing security, bonds, buffers and task stack
-// retain their SDK/library settings. Advertising needs the broadcaster role.
+// Peripheral + broadcaster, security manager (old bonds), buffers and task
+// stack retain their SDK/library settings. Advertising needs the broadcaster role.
 #endif

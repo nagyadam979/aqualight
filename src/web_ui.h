@@ -46,7 +46,7 @@ html[data-channels="1"]{--warm:#f3ba72}html[data-channels="1"] .graphlegend,html
     <div class="brand"><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 30 30" fill="none"><path d="M7 14a8 8 0 0 1 16 0" stroke="#f3ba72" stroke-width="1.7"/><path d="M4 19c4-4 7 4 11 0s7 4 11 0M7 24c3-3 5 3 8 0s5 3 8 0" stroke="#81cdec" stroke-width="1.7" stroke-linecap="round"/></svg></span>AquaLight</div>
     <div class="topright"><span id="connection" class="connection" role="status"><span class="dot"></span><span id="connectionText">Kapcsolódás</span></span><button class="iconbtn" id="settingsShortcut" aria-label="Beállítások megnyitása" title="Beállítások"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h16M4 17h16M8 4v6M16 14v6" stroke-linecap="round"/></svg></button></div>
   </header>
-  <section id="bleConnectionPanel" class="panel" aria-label="Bluetooth-kapcsolat" hidden><div class="panelhead"><h2>Bluetooth-kapcsolat</h2></div><p id="bleStatus" role="status">A méréshez és vezérléshez csatlakozz a terráriumhoz.</p><div class="programactions"><button type="button" class="btn primary" id="bleConnect">Csatlakozás</button><button type="button" class="btn" id="bleDisconnect" disabled>Kapcsolat bontása</button></div><p class="subtle">Android Chrome szükséges. Párosításkor az Android rendszerablakába írd a vezérlő külön megadott PIN-kódját. A PIN-t ez az oldal nem kéri és nem tárolja.</p><p id="bleOfflineReady" class="subtle">Az offline felület előkészítése folyamatban.</p></section>
+  <section id="bleConnectionPanel" class="panel" aria-label="Bluetooth-kapcsolat" hidden><div class="panelhead"><h2>Bluetooth-kapcsolat</h2></div><p id="bleStatus" role="status">A méréshez és vezérléshez csatlakozz a terráriumhoz.</p><div class="programactions"><button type="button" class="btn primary" id="bleConnect">Csatlakozás</button><button type="button" class="btn" id="bleDisconnect" disabled>Kapcsolat bontása</button></div><p class="subtle">Android Chrome szükséges. Rendszerszintű párosítás nincs: az állapot kulcs nélkül is olvasható, a parancsokat az oldal a vezérlőkulccsal írja alá.</p><p id="bleKeyStatus" class="subtle" role="status"></p><div class="programactions"><input type="password" id="bleKeyInput" autocomplete="off" spellcheck="false" maxlength="40" placeholder="32 jegyű vezérlőkulcs" aria-label="Vezérlőkulcs"><button type="button" class="btn" id="bleKeySave">Kulcs mentése</button><button type="button" class="btn" id="bleKeyClear">Kulcs törlése</button></div><p id="bleOfflineReady" class="subtle">Az offline felület előkészítése folyamatban.</p></section>
   <div class="heading"><div><p class="eyebrow">A fény napi ritmusa</p><h1 id="deviceName">)AQUAHTML" LED_UI_DEVICE_NAME R"AQUAHTML(</h1></div><div class="clockblock"><div id="clock" class="clock">--:--</div><div id="clockLabel" class="clocklabel">Az eszköz ideje</div></div></div>
   <section class="sensors" aria-label="Élő mérések">
     <div class="sensor" id="temperatureCard"><div class="sensor-label"><svg viewBox="0 0 20 20" fill="none" stroke-width="1.5"><path d="M7 11.5V5a3 3 0 0 1 6 0v6.5a5 5 0 1 1-6 0Z"/><path d="M10 7v7" stroke-linecap="round"/></svg>Hőmérséklet</div><div class="sensor-value"><span id="temperature">—</span><small>°C</small></div><div class="sensor-note" id="temperatureNote">Várakozás a mérésre</div></div>
@@ -209,7 +209,7 @@ function mutate(path, data, allowed = null) {
 async function connectBle() {
   if (!bleMode || bleConnecting || window.AquaBleTransport.connected) return;
   const session = ++bleSessionRevision;
-  bleConnecting = true; text('bleStatus', 'Vezérlő kiválasztása és párosítás…'); updateControls();
+  bleConnecting = true; text('bleStatus', 'Vezérlő kiválasztása és kapcsolódás…'); updateControls();
   try {
     const info = await window.AquaBleTransport.connect(single ? 1 : 2);
     if (session !== bleSessionRevision) return;
@@ -217,6 +217,7 @@ async function connectBle() {
     const state = await refresh(true);
     if (session !== bleSessionRevision) return;
     if (!state) throw new Error('A kapcsolat létrejött, de az állapot lekérése még nem sikerült.');
+    if (!window.AquaBleTransport.hasKey) { text('bleStatus', 'Kapcsolódva · csak olvasás: vezérlőkulcs nélkül az órát sem állítjuk.'); return; }
     text('bleStatus', 'Kapcsolódva · óra beállítása a telefonról…');
     try {
       await mutate('/api/time', {epoch: String(Math.floor(Date.now() / 1000))});
@@ -239,6 +240,19 @@ function setupBle() {
     $('bleConnect').disabled = true;
     return;
   }
+  const transport = window.AquaBleTransport;
+  transport.importKeyFromLocation(window.location, window.history);
+  const keyStatus = () => text('bleKeyStatus', transport.hasKey
+    ? 'Vezérlőkulcs: elmentve ezen a telefonon.'
+    : 'Vezérlőkulcs: nincs megadva, ezért csak olvasni lehet. Nyisd meg egyszer a beállító linket, vagy írd be a kulcsot.');
+  keyStatus();
+  transport.addEventListener('key', keyStatus);
+  $('bleKeySave').addEventListener('click', () => {
+    const input = $('bleKeyInput');
+    if (transport.setKey(input.value)) { input.value = ''; notify('A vezérlőkulcs elmentve.'); }
+    else notify('A kulcs 32 hexadecimális karakter (0–9, a–f).', true);
+  });
+  $('bleKeyClear').addEventListener('click', () => { transport.clearKey(); notify('A vezérlőkulcs törölve erről a telefonról.'); });
   window.AquaBleTransport.addEventListener('state', event => {
     if (event.detail.state === 'disconnected' || event.detail.state === 'error') {
       ++bleSessionRevision; ++controlRevision; bleConnecting = false;

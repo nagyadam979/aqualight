@@ -73,6 +73,11 @@ ble_admission = region("bool admittedBleMutation(", "\nvoid pollBle(")
 assert "/api/maintenance/ap" in preprocess(ble_admission, False, True)
 assert "/api/maintenance/ap" not in preprocess(ble_admission, True)
 assert "admittedBleMutation(path->valuestring)" in ble_poll
+# Protocol 2: an unsigned or wrongly signed POST is answered 401 before any
+# admission or execution; only GET /api/state is readable without the key.
+unsigned_guard = '!strcmp(method->valuestring, "POST") && !authenticated'
+assert "&authenticated)" in ble_poll and unsigned_guard in ble_poll and "status = 401" in ble_poll
+assert ble_poll.index(unsigned_guard) < ble_poll.index("admittedBleMutation(path->valuestring)") < ble_poll.index("executeMutation(")
 assert "accessPointPolicy.force(millis());" in production_setup
 assert "setAccessPoint(true);" not in ble_setup
 assert production_setup.index("startNetwork();") < production_setup.index("accessPointPolicy.force(millis());")

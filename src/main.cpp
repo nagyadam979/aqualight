@@ -1402,8 +1402,8 @@ bool admittedBleMutation(const char* path) {
 void pollBle(uint32_t now) {
   blelink::tick(now);
   static char payload[blelink::REQUEST_LIMIT + 1];
-  size_t length = 0; uint16_t id = 0;
-  if (!blelink::receiveRequest(payload, sizeof(payload), &length, &id)) return;
+  size_t length = 0; uint16_t id = 0; bool authenticated = false;
+  if (!blelink::receiveRequest(payload, sizeof(payload), &length, &id, &authenticated)) return;
   int status = 400;
   String body;
   const auto memoryFailure = [id]() {
@@ -1424,6 +1424,8 @@ void pollBle(uint32_t now) {
       if (!strcmp(method->valuestring, "GET") && !strcmp(path->valuestring, "/api/state") && !*form->valuestring) {
         body = buildState(); status = body.length() ? 200 : 503;
         if (!body.length()) body = "{\"error\":\"Nincs elegendő memória az állapothoz.\"}";
+      } else if (!strcmp(method->valuestring, "POST") && !authenticated) {
+        status = 401; body = "{\"error\":\"A parancs aláírása hiányzik vagy hibás. Add meg a vezérlőkulcsot.\"}";
       } else if (!strcmp(method->valuestring, "POST") &&
           admittedBleMutation(path->valuestring) &&
           strlen(form->valuestring) <= 1536) {
@@ -1613,7 +1615,7 @@ void setup() {
 #endif
 #if LED_BLE_ENABLED
   const char* bleName = LED_CHANNELS == 2 ? "AquaLight terrarium" : "AquaLight LED-szalag";
-  const bool bleReady = blelink::begin({LED_CHANNELS, bleconfig::passkey, bleName, LED_CONTROL_VERSION});
+  const bool bleReady = blelink::begin({LED_CHANNELS, bleconfig::commandKey, bleName, LED_CONTROL_VERSION});
   Serial.printf("[BLE] %s.\n", bleReady ? "ready" : "initialization failed");
 #endif
 #if LED_BLE_ONLY

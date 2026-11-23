@@ -28,6 +28,8 @@ Az 1.3.4 USB-n a terráriumra került, a mentett program és fényerők megőrz�
 
 ## A következő fejlesztések sorrendje
 
+**Döntés (2026. november 23.):** a BLE-kezelés rendszerpárosítás nélküli, aláírt parancsos 2. protokollra vált; az olvasás szabad, csak a vezérléshez kell a kulcs. A forrás és a tesztek készen vannak, eszközre még nem került. Bevezetési sorrend: [BLE 2. protokoll](docs/BLE-PROTOKOLL-2.md).
+
 **Elsőbbségi nyitott hiba:** a felhasználó napzárás utáni pontosítása szerint a BLE-kapcsolat gyorsan megszakad. A kapcsolat nem tekinthető stabilnak. A következő munkamenet első feladata a megszakadás reprodukálása és javítása; addig a további funkciók fejlesztése hátrébb kerül.
 
 1. **Stabil helyi alap:** napi program, OFF/kézi mód, mérés, USB-állapotlekérdezés. Mindkét profil forduljon, a csatlakoztatott terráriumon legyen ellenőrzött működés.

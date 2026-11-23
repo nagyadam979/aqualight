@@ -1,25 +1,57 @@
 #!/usr/bin/env python3
-"""Generate the private BLE pairing header without printing its passkey."""
+"""Generate the private BLE command-key header without printing the key.
+
+Protocol 2 signs commands with a random 128-bit key instead of OS pairing. A
+legacy six-digit "passkey" may remain in the file while devices still run
+protocol 1; it is validated but no longer compiled in.
+"""
 import argparse
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import tempfile
 
 
 DEFAULT_CONFIG = ".ota-credentials-ble.json"
+DEFAULT_DEPLOYMENT = ".ble-deployment.json"
+KEY_PATTERN = re.compile(r"[0-9a-f]{32}")
+
+
+def _new_key():
+    while True:
+        key = secrets.token_hex(16)
+        if key != "0" * 32:
+            return key
+
+
+def _write_private(path, config, exclusive):
+    """Write JSON with mode 0600; exclusive creation or atomic replacement."""
+    path = Path(path)
+    text = json.dumps(config, indent=2) + "\n"
+    if exclusive:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(text)
+        return
+    fd, temporary = tempfile.mkstemp(prefix=".ble-credentials-", suffix=".tmp", dir=path.parent)
+    temporary = Path(temporary)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(text)
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
 
 
 def init_config(path):
     """Create a fresh private configuration; an existing path is never replaced."""
-    passkey = secrets.randbelow(900000) + 100000
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        os.fchmod(stream.fileno(), 0o600)
-        json.dump({"passkey": passkey}, stream, indent=2)
-        stream.write("\n")
+    _write_private(path, {"commandKey": _new_key()}, exclusive=True)
 
 
 def _unique_object(pairs):
@@ -31,8 +63,7 @@ def _unique_object(pairs):
     return result
 
 
-def load_config(path):
-    """Return a validated passkey without including its value in an error."""
+def _read_private(path):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
     with os.fdopen(fd, "r", encoding="utf-8") as stream:
@@ -43,21 +74,58 @@ def load_config(path):
             config = json.load(stream, object_pairs_hook=_unique_object)
         except (json.JSONDecodeError, UnicodeError) as error:
             raise ValueError("Invalid private BLE configuration JSON") from error
-    if not isinstance(config, dict) or set(config) != {"passkey"}:
+    if not isinstance(config, dict) or not set(config) <= {"passkey", "commandKey"}:
         raise ValueError("Invalid private BLE configuration fields")
-    passkey = config["passkey"]
-    if type(passkey) is not int or not 100000 <= passkey <= 999999:
-        raise ValueError("The BLE passkey must be a six-digit integer")
-    return passkey
+    if "passkey" in config:
+        passkey = config["passkey"]
+        if type(passkey) is not int or not 100000 <= passkey <= 999999:
+            raise ValueError("The legacy BLE passkey must be a six-digit integer")
+    if "commandKey" in config:
+        key = config["commandKey"]
+        if not isinstance(key, str) or not KEY_PATTERN.fullmatch(key) or key == "0" * 32:
+            raise ValueError("The BLE command key must be 32 lowercase hex characters")
+    return config
+
+
+def add_command_key(path):
+    """Add a command key to an existing file, keeping the legacy passkey."""
+    config = _read_private(path)
+    if "commandKey" in config:
+        raise FileExistsError("command key already present")
+    config["commandKey"] = _new_key()
+    _write_private(path, config, exclusive=False)
+
+
+def load_config(path):
+    """Return the 16-byte command key without including it in an error."""
+    config = _read_private(path)
+    if "commandKey" not in config:
+        raise ValueError("The private BLE configuration has no command key; run --add-command-key")
+    return bytes.fromhex(config["commandKey"])
+
+
+def write_pairing_link(config_path, deployment_path, output_path):
+    """Write the one-time setup link (key in the URL fragment) to a 0600 file."""
+    key = load_config(config_path).hex()
+    try:
+        url = json.loads(Path(deployment_path).read_text(encoding="utf-8"))["url"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError("The BLE deployment file has no page URL") from error
+    if not isinstance(url, str) or not url.startswith("https://") or "#" in url:
+        raise ValueError("The BLE page URL must be an https URL without a fragment")
+    fd = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(url + "#k=" + key + "\n")
 
 
 def generate(config_path, output_path):
     config_path, output_path = Path(config_path), Path(output_path)
     if config_path.resolve() == output_path.resolve():
         raise ValueError("The generated header must differ from the private configuration")
-    passkey = load_config(config_path)
+    key = load_config(config_path)
     content = ("#pragma once\n#include <cstdint>\nnamespace bleconfig {\n"
-               f"constexpr uint32_t passkey = {passkey};\n" + "}\n")
+               "constexpr uint8_t commandKey[16] = {" + ", ".join(f"0x{b:02x}" for b in key) + "};\n}\n")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if output_path.exists() and not output_path.is_symlink():
         if not output_path.is_file():
@@ -102,7 +170,7 @@ def _definitions(values):
 
 
 def configure_platformio(env):
-    """Only BLE-enabled builds read the existing private pairing configuration."""
+    """Only BLE-enabled builds read the existing private command-key configuration."""
     enabled = env.get("PIOENV") == "aqualight_ble"
     definitions = _definitions(env.get("CPPDEFINES", []))
     if hasattr(env, "ParseFlags"):
@@ -124,21 +192,31 @@ def main(argv=None):
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--output")
     parser.add_argument("--init", action="store_true")
+    parser.add_argument("--add-command-key", action="store_true")
+    parser.add_argument("--pairing-link", metavar="FILE",
+                        help="write the one-time page setup link to a new 0600 file (never printed)")
+    parser.add_argument("--deployment", default=DEFAULT_DEPLOYMENT)
     args = parser.parse_args(argv)
-    if not args.init and not args.output:
-        parser.error("--output or --init is required")
+    if not (args.init or args.add_command_key or args.output or args.pairing_link):
+        parser.error("--init, --add-command-key, --output or --pairing-link is required")
     try:
         if args.init:
             init_config(args.config)
-            print("Private BLE configuration created; the passkey was not printed.")
+            print("Private BLE configuration created; the key was not printed.")
+        if args.add_command_key:
+            add_command_key(args.config)
+            print("BLE command key added; the key was not printed.")
         if args.output:
             generate(args.config, args.output)
+        if args.pairing_link:
+            write_pairing_link(args.config, args.deployment, args.pairing_link)
+            print("Setup link written with mode 0600; open it once on the phone, then delete the file.")
     except FileExistsError:
-        parser.exit(2, "The private BLE configuration already exists; nothing was overwritten.\n")
+        parser.exit(2, "The target already exists; nothing was overwritten.\n")
     except ValueError as error:
         parser.exit(2, str(error) + "\n")
     except OSError:
-        parser.exit(2, "The private BLE configuration or generated header could not be accessed.\n")
+        parser.exit(2, "The private BLE configuration or generated file could not be accessed.\n")
 
 
 if "Import" in globals():

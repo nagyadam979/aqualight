@@ -511,7 +511,10 @@ function meshView(hostChannels, search, role, bleAdapter = null) {
 
 async function bleModeUiTest() {
   class Adapter extends EventTarget {
-    constructor() { super(); this.supported = true; this.connected = false; this.calls = []; this.connects = 0; this.channels = 2; }
+    constructor() { super(); this.supported = true; this.connected = false; this.calls = []; this.connects = 0; this.channels = 2; this.hasKey = true; this.imports = []; }
+    setKey(value) { if (!/^[0-9a-f]{32}$/.test(value)) return false; this.hasKey = true; this.dispatchEvent(new Event('key')); return true; }
+    clearKey() { this.hasKey = false; this.dispatchEvent(new Event('key')); }
+    importKeyFromLocation(location, history) { this.imports.push({location, history}); return false; }
     event(state) { const event = new Event('state'); Object.defineProperty(event, 'detail', {value: {state, error: state === 'disconnected' ? 'A Bluetooth-kapcsolat megszakadt.' : ''}}); this.dispatchEvent(event); }
     async connect() { ++this.connects; this.connected = true; this.event('connected'); return {channels: this.channels, version: '1.4.0-ble'}; }
     disconnect() { this.connected = false; this.event('disconnected'); }
@@ -545,6 +548,14 @@ async function bleModeUiTest() {
   assert.equal(view.nodes.get('sensorHistory').hidden, true);
   for (const id of ['networkSettings', 'firmwareUpdateSection', 'localAccessSection', 'meshSection']) assert.equal(view.nodes.get(id).hidden, true);
   assert.equal(view.nodes.get('temperature').textContent, '—');
+  assert.equal(adapter.imports.length, 1, 'setup link fragment is checked once on load');
+  assert.match(view.nodes.get('bleKeyStatus').textContent, /elmentve/);
+  view.nodes.get('bleKeyInput').value = 'nem-kulcs'; view.nodes.get('bleKeySave').listeners.click();
+  assert.equal(view.nodes.get('bleKeyInput').value, 'nem-kulcs', 'an invalid key stays in the field');
+  view.nodes.get('bleKeyClear').listeners.click();
+  assert.match(view.nodes.get('bleKeyStatus').textContent, /csak olvasni/);
+  view.nodes.get('bleKeyInput').value = '000102030405060708090a0b0c0d0e0f'; view.nodes.get('bleKeySave').listeners.click();
+  assert.equal(view.nodes.get('bleKeyInput').value, ''); assert.match(view.nodes.get('bleKeyStatus').textContent, /elmentve/);
   await view.run('connectBle()');
   assert.equal(adapter.connects, 1); assert.equal(view.run('online'), true);
   assert.equal(view.nodes.get('localAccessSection').hidden, true);
@@ -585,6 +596,14 @@ async function bleModeUiTest() {
   assert.equal(adapter.calls.filter(call => call.route === '/api/mode' && call.body.mode === 'off').length, 0);
   assert.equal(view.calls.length, 0);
 
+  // Without a key the page connects read-only and does not try to set the clock.
+  const readOnly = new Adapter(); readOnly.hasKey = false;
+  const readOnlyView = meshView(2, '', 'standalone', readOnly); readOnly.data = readOnlyView.model.data;
+  await flush(); await readOnlyView.run('connectBle()');
+  assert.equal(readOnlyView.run('online'), true);
+  assert.deepEqual(readOnly.calls.map(call => call.route), ['/api/state']);
+  assert.match(readOnlyView.nodes.get('bleStatus').textContent, /csak olvasás/);
+
   const unsupported = new Adapter(); unsupported.supported = false;
   const unavailable = meshView(2, '', 'standalone', unsupported); unsupported.data = unavailable.model.data;
   await flush(); await flush(); assert.equal(unavailable.nodes.get('bleConnect').disabled, true);
@@ -623,7 +642,7 @@ async function bleModeUiTest() {
   assert.equal(wrongStrip.connected, false); assert.equal(stripWrongBoard.run('online'), false);
   assert.match(stripWrongBoard.nodes.get('bleStatus').textContent, /egycsatornás led-szallag/);
   assert.equal(wrongStrip.calls.length, 0, 'Wrong target must not read state or write time/program');
-  console.log('PASS BLE UI mode: explicit connection, no HTTP/fake data, browser clock, existing program editor, disconnect controls/drafts, stale epochs and no queued mutation replay');
+  console.log('PASS BLE UI mode: command-key status/save/clear/import, read-only without key, explicit connection, no HTTP/fake data, browser clock, existing program editor, disconnect controls/drafts, stale epochs and no queued mutation replay');
 }
 
 async function meshUiTest() {

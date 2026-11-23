@@ -87,6 +87,29 @@ int main(){
  std::printf("PASS BLE protocol: %zu B fixed storage, contiguous bounded frames, rejection/fuzz, no replay, lifecycle/deadlines/wrap, backpressure copy lifetime\n",sizeof(Protocol));
 }
 '''
+HMAC = r'''
+#include "hmac_sha256.h"
+#include <cassert>
+#include <cstdio>
+#include <string>
+static std::string hexOf(const uint8_t*p,size_t n){static const char*d="0123456789abcdef";std::string s;
+ for(size_t i=0;i<n;++i){s+=d[p[i]>>4];s+=d[p[i]&15];}return s;}
+static std::string mac(const std::string&key,const std::string&msg,size_t split){
+ uint8_t out[32];aqua::HmacSha256 h(reinterpret_cast<const uint8_t*>(key.data()),key.size());
+ h.update(msg.data(),split);h.update(msg.data()+split,msg.size()-split);h.finish(out);return hexOf(out,32);}
+int main(){
+ // RFC 4231 cases 2 and 6, split updates, and a multi-block SHA-256.
+ const std::string jefe="what do ya want for nothing?";
+ for(size_t split:{size_t(0),size_t(5),jefe.size()})
+  assert(mac("Jefe",jefe,split)=="5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+ assert(mac(std::string(131,'\xaa'),"Test Using Larger Than Block-Size Key - Hash Key First",17)==
+  "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+ aqua::Sha256 sha;std::string a(1000,'a');sha.update(a.data(),999);sha.update(a.data(),1);uint8_t d[32];sha.finish(d);
+ assert(hexOf(d,32)=="41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+ uint8_t bytes[2]={0xab,0x01};assert(aqua::hexEquals("ab01",bytes,2)&&!aqua::hexEquals("ab02",bytes,2)&&!aqua::hexEquals("AB01",bytes,2));
+ std::puts("PASS HMAC-SHA256: RFC 4231 vectors, long key, split updates, multi-block digest, lowercase constant-time compare");
+}
+'''
 NIMBLE = r'''
 #pragma once
 #include <cstdint>
@@ -181,10 +204,18 @@ void vQueueDelete(QueueHandle_t);
 BaseType_t xQueueSend(QueueHandle_t,const void*,TickType_t);
 BaseType_t xQueueReceive(QueueHandle_t,void*,TickType_t);
 '''
+RANDOM = r'''
+#pragma once
+#include <cstddef>
+#include <cstdint>
+inline uint8_t nextRandom=0x10;
+inline void esp_fill_random(void*p,size_t n){auto*b=static_cast<uint8_t*>(p);for(size_t i=0;i<n;++i)b[i]=nextRandom++;}
+'''
 ADAPTER = COMMON + r'''
 #include "ble_link.h"
 #include "NimBLEDevice.h"
 #include "freertos/queue.h"
+#include "esp_random.h"
 #include <deque>
 #include <cstdio>
 uint32_t now=0;uint32_t millis(){return now;}
@@ -198,55 +229,82 @@ BaseType_t xQueueSend(QueueHandle_t p,const void*data,TickType_t wait){assert(p=
 BaseType_t xQueueReceive(QueueHandle_t p,void*data,TickType_t wait){assert(p==queue&&wait==0);
  if(queue->items.empty())return pdFALSE;std::memcpy(data,queue->items.front().data(),queue->size);queue->items.pop_front();return pdTRUE;}
 void poll(uint32_t at){now=at;unsigned before=notifyCalls;tick(now);assert(notifyCalls<=before+1);}
+bool authenticated=false;
+bool receiveRequest(char*t,size_t cap,size_t*n,uint16_t*id){return blelink::receiveRequest(t,cap,n,id,&authenticated);}
 int main(){
- Config c;c.channels=2;c.name="AquaLight-Test";c.passkey=654321;c.version="1.4.0-ble";
- Config bad=c;bad.passkey=1;assert(!begin(bad));bad=c;bad.version="bad\"json";assert(!begin(bad));
+ static const uint8_t key[KEY_SIZE]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};static const uint8_t zero[KEY_SIZE]={};
+ Config c;c.channels=2;c.name="AquaLight-Test";c.commandKey=key;c.version="1.4.0-ble";
+ Config bad=c;bad.commandKey=nullptr;assert(!begin(bad));bad=c;bad.commandKey=zero;assert(!begin(bad));
+ bad=c;bad.version="bad\"json";assert(!begin(bad));
  NimBLEDevice::failInit=true;assert(!begin(c)&&!ready()&&!queue);NimBLEDevice::failInit=false;
  assert(begin(c)&&ready()&&!connected()&&queue->cap==4);
- assert(NimBLEDevice::bonding&&NimBLEDevice::mitm&&NimBLEDevice::sc&&ble_hs_cfg.sm_sc_only);
- assert(NimBLEDevice::passkey==c.passkey&&NimBLEDevice::adv.started);
+ assert(!NimBLEDevice::bonding&&!NimBLEDevice::mitm&&!NimBLEDevice::sc&&!ble_hs_cfg.sm_sc_only&&NimBLEDevice::passkey==0); // No OS pairing requested.
+ assert(NimBLEDevice::adv.started);
  auto*s=NimBLEDevice::server;auto*rx=s->service->chars[0];auto*tx=s->service->chars[1];auto*info=s->service->chars[2];
- assert(rx->properties==(NIMBLE_PROPERTY::WRITE|NIMBLE_PROPERTY::WRITE_ENC|NIMBLE_PROPERTY::WRITE_AUTHEN));
- assert((tx->properties&NIMBLE_PROPERTY::READ_AUTHEN)&&tx->value.empty());
- NimBLEConnInfo peer;peer.encrypted=false;peer.authenticated=false;s->callbacks->onConnect(s,peer);poll(0);
- assert(connected());auto one=request(1,"{}");rx->write(one.data,one.length,peer);assert(queue->items.empty());
- peer.encrypted=true;peer.authenticated=true;s->callbacks->onAuthenticationComplete(peer);
+ assert(rx->properties==NIMBLE_PROPERTY::WRITE);
+ assert(tx->properties==(NIMBLE_PROPERTY::READ|NIMBLE_PROPERTY::NOTIFY)&&tx->value.empty());
+ assert(info->properties==NIMBLE_PROPERTY::READ);
+ // An unencrypted, unpaired phone is a normal client in protocol 2.
+ NimBLEConnInfo peer;peer.encrypted=false;peer.authenticated=false;peer.keySize=0;s->peerInfo=peer;
+ nextRandom=0x10;s->callbacks->onConnect(s,peer);poll(0);
+ assert(connected());auto one=request(1,"{}");
  tx->callbacks->onSubscribe(tx,peer,1);info->callbacks->onRead(info,peer);
  assert(info->value.find("\"maxFrame\":20")!=std::string::npos&&info->value.find("1.4.0-ble")!=std::string::npos);
+ assert(info->value.find("\"protocol\":2,\"auth\":\"hmac-sha256\",\"nonce\":\"101112131415161718191a1b1c1d1e1f\"")!=std::string::npos);
  rx->write(one.data,one.length,peer);poll(1);char text[REQUEST_LIMIT+1];size_t n;uint16_t id;
- assert(receiveRequest(text,sizeof(text),&n,&id)&&id==1&&n==2);
+ assert(receiveRequest(text,sizeof(text),&n,&id)&&id==1&&n==2&&!authenticated); // Too short for a MAC.
  assert(reply(id,"{\"status\":200,\"body\":{}}",24));
  notifyOkay=false;poll(2);assert(notifyCalls==1&&notifications.empty());
  poll(21);assert(notifyCalls==1);notifyOkay=true;poll(22);assert(notifications.size()==1&&notifications.back().size()==20);
  poll(27);poll(32);assert(notifications.size()==3&&tx->value.empty()); // Read never exposes response.
  rx->write(one.data,one.length,peer);poll(40);assert(!receiveRequest(text,sizeof(text),&n,&id)&&counters().rxReplay==1);
 
+ // Cross-checked vector (Python hmac and the browser use the same bytes):
+ // key 00..0f, nonce 10..1f, id 0x0102, JSON below.
+ const std::string json="{\"method\":\"POST\",\"path\":\"/api/mode\",\"form\":\"mode=auto\"}";
+ const std::string good="c9b46eb0e49daa5192805110edee2be394f83a222255e6d0f8b794aca2bf775c";
+ auto signedFrame=request(0x0102,good+json);rx->write(signedFrame.data,signedFrame.length,peer);poll(41);
+ assert(receiveRequest(text,sizeof(text),&n,&id)&&id==0x0102&&authenticated&&n==json.size()&&std::string(text,n)==json&&text[n]==0);
+ assert(reply(id,"{}",2));poll(42);
+ std::string tampered=good;tampered[0]='d';
+ auto wrong=request(0x0103,tampered+json);rx->write(wrong.data,wrong.length,peer);poll(50);
+ assert(receiveRequest(text,sizeof(text),&n,&id)&&!authenticated&&std::string(text,n)==json);assert(reply(id,"{}",2));poll(51);
+ auto upper=request(0x0104,"C9B46EB0E49DAA5192805110EDEE2BE394F83A222255E6D0F8B794ACA2BF775C"+json);
+ rx->write(upper.data,upper.length,peer);poll(52);assert(receiveRequest(text,sizeof(text),&n,&id)&&!authenticated);assert(reply(id,"{}",2));poll(53);
+ const unsigned unsignedBefore=counters().unsignedRequests;assert(unsignedBefore==3);
+
  // At the default MTU23/20-byte frame, 2048 bytes need 205 writes. A realistic
  // 30 ms acknowledged write + 5 ms client pacing exceeds 5 s but fits 15 s.
  std::string maximum(REQUEST_LIMIT,'m');
  for(size_t offset=0;offset<maximum.size();offset+=10){
-  now=100+static_cast<uint32_t>(offset/10)*35;auto f=request(2,maximum,offset,10);
+  now=100+static_cast<uint32_t>(offset/10)*35;auto f=request(0x0105,maximum,offset,10);
   assert(f.length<=20);rx->write(f.data,f.length,peer);poll(now);
   if(offset+10<maximum.size())assert(!receiveRequest(text,sizeof(text),&n,&id));
  }
  assert(now>5000&&now<ASSEMBLY_MS&&receiveRequest(text,sizeof(text),&n,&id));
- assert(id==2&&n==REQUEST_LIMIT&&std::string(text,n)==maximum&&counters().assemblyTimeouts==0);
+ assert(id==0x0105&&n==REQUEST_LIMIT-MAC_HEX&&std::string(text,n)==maximum.substr(MAC_HEX)&&!authenticated&&counters().assemblyTimeouts==0);
  assert(reply(id,"{}",2));poll(now+5);
 
  // Negotiated MTU cap, queue overflow and at most two frames drained per poll.
  peer.mtu=247;s->callbacks->onMTUChange(peer.mtu,peer);info->callbacks->onRead(info,peer);
  assert(info->value.find("\"maxFrame\":180")!=std::string::npos);
  std::string big(REQUEST_LIMIT,'a');now=8000;
- for(unsigned i=0;i<5;++i){auto f=request(3,big,i*170);rx->write(f.data,f.length,peer);}
+ for(unsigned i=0;i<5;++i){auto f=request(0x0106,big,i*170);rx->write(f.data,f.length,peer);}
  assert(queue->items.size()==4&&counters().rxQueueDrops==1);poll(8001);assert(queue->items.size()==2);
  poll(8002);assert(queue->items.empty()); // Missing dropped piece must expire, never execute.
  poll(22999);assert(counters().assemblyTimeouts==0);
  poll(23000);assert(counters().assemblyTimeouts==1&&!receiveRequest(text,sizeof(text),&n,&id));
- auto four=request(4,"{}");now=23100;rx->write(four.data,four.length,peer);poll(23100);
- assert(receiveRequest(text,sizeof(text),&n,&id)&&id==4);
+ auto four=request(0x0107,"{}");now=23100;rx->write(four.data,four.length,peer);poll(23100);
+ assert(receiveRequest(text,sizeof(text),&n,&id)&&id==0x0107);
  // No reply can cross disconnect/reconnect, including recycled handles/IDs.
  s->callbacks->onDisconnect(s,peer,0);s->callbacks->onConnect(s,peer);
- assert(!reply(4,"{}",2));s->callbacks->onAuthenticationComplete(peer);tx->callbacks->onSubscribe(tx,peer,1);
+ assert(!reply(0x0107,"{}",2));tx->callbacks->onSubscribe(tx,peer,1);
+ // A MAC valid on the previous connection is not valid with the new nonce.
+ info->callbacks->onRead(info,peer);assert(info->value.find("101112131415161718191a1b1c1d1e1f")==std::string::npos);
+ now=23100;rx->write(signedFrame.data,signedFrame.length,peer);poll(23100);
+ assert(receiveRequest(text,sizeof(text),&n,&id)&&id==0x0102&&!authenticated);assert(reply(id,"{}",2));
+ for(uint32_t t=23100;t<23101+50;++t)poll(t); // Drain before the next scenario.
+ s->callbacks->onDisconnect(s,peer,0);s->callbacks->onConnect(s,peer);tx->callbacks->onSubscribe(tx,peer,1);
  now=23101;rx->write(one.data,one.length,peer);poll(23101);assert(receiveRequest(text,sizeof(text),&n,&id)&&id==1);
  assert(reply(id,std::string(RESPONSE_LIMIT,'r').c_str(),RESPONSE_LIMIT));
  poll(23102);assert(notifications.back().size()==180); // Actual MTU-sized emission, not only INFO.
@@ -259,47 +317,40 @@ int main(){
  now=58001;auto two=request(2,"{}");rx->write(two.data,two.length,peer);
  s->callbacks->onDisconnect(s,peer,0);s->callbacks->onConnect(s,peer);poll(58002);
  assert(!receiveRequest(text,sizeof(text),&n,&id)&&counters().rxStale>=1);
- s->callbacks->onAuthenticationComplete(peer);tx->callbacks->onSubscribe(tx,peer,1);
+ tx->callbacks->onSubscribe(tx,peer,1);
  now=58003;rx->write(one.data,one.length,peer);poll(73003);assert(!receiveRequest(text,sizeof(text),&n,&id)); // Queue age.
  now=73004;rx->write(one.data,one.length,peer);poll(73004);assert(receiveRequest(text,sizeof(text),&n,&id));
- // A cached authenticated/subscribe callback never overrides fresh host data.
- notifyOkay=true;assert(reply(id,"{}",2));unsigned beforeSecurity=notifyCalls;
- s->peerInfo.encrypted=false;poll(73005);assert(notifyCalls==beforeSecurity);
- s->peerInfo.encrypted=true;s->peerInfo.authenticated=false;poll(73010);assert(notifyCalls==beforeSecurity);
- s->peerInfo.authenticated=true;s->peerInfo.keySize=7;poll(73015);assert(notifyCalls==beforeSecurity);
- s->peerInfo.keySize=16;s->peerInfo.handle=99;poll(73020);assert(notifyCalls==beforeSecurity);
- s->peerInfo=peer;poll(73025);assert(notifyCalls==beforeSecurity+1);
+ // Notifications follow fresh host data for the owner handle, not callbacks.
+ notifyOkay=true;assert(reply(id,"{}",2));unsigned beforeHandle=notifyCalls;
+ s->peerInfo.handle=99;poll(73020);assert(notifyCalls==beforeHandle);
+ s->peerInfo=peer;poll(73025);assert(notifyCalls==beforeHandle+1);
  s->callbacks->onDisconnect(s,peer,0);assert(!reply(id,"{}",2)&&!connected());
- assert(counters().connections==3&&counters().disconnects==3);
+ assert(counters().connections==4&&counters().disconnects==4);
 
- // Unpaired clients cannot hold the single connection forever. The 45 s
- // deadline issues one owner-task disconnect, not a tight disconnect loop.
- peer.encrypted=false;peer.authenticated=false;s->peerInfo=peer;
+ // A silent client cannot hold the single slot: one owner-task disconnect
+ // after IDLE_MS without RX frames, not a tight loop. Any write resets it.
  now=80000;s->callbacks->onConnect(s,peer);unsigned disconnectBefore=s->disconnections;
- poll(124999);assert(s->disconnections==disconnectBefore);
- poll(125000);assert(s->disconnections==disconnectBefore+1);
- poll(125001);assert(s->disconnections==disconnectBefore+1);
+ poll(80000+IDLE_MS-1);assert(s->disconnections==disconnectBefore);
+ poll(80000+IDLE_MS);assert(s->disconnections==disconnectBefore+1&&counters().idleDisconnects==1);
+ poll(80000+IDLE_MS+5000);assert(s->disconnections==disconnectBefore+1);
  s->callbacks->onDisconnect(s,peer,0);
-
- // Legitimate pairing completed just before the deadline keeps its slot.
- now=200000;s->callbacks->onConnect(s,peer);poll(244999);
- peer.encrypted=true;peer.authenticated=true;s->peerInfo=peer;
- s->callbacks->onAuthenticationComplete(peer);poll(245000);poll(300000);
- assert(s->disconnections==disconnectBefore+1);s->callbacks->onDisconnect(s,peer,0);
-
- // Authentication deadline also works across millis wrap.
- peer.encrypted=false;peer.authenticated=false;s->peerInfo=peer;
- now=UINT32_MAX-20000;s->callbacks->onConnect(s,peer);
- poll(24998);assert(s->disconnections==disconnectBefore+1);
- poll(24999);assert(s->disconnections==disconnectBefore+2);
- poll(25000);assert(s->disconnections==disconnectBefore+2);
+ now=300000;s->callbacks->onConnect(s,peer);poll(300000);
+ now=300000+IDLE_MS-10;auto ping=request(1,"{}");rx->write(ping.data,ping.length,peer);poll(now);
+ assert(receiveRequest(text,sizeof(text),&n,&id));assert(reply(id,"{}",2));
+ poll(300000+IDLE_MS);poll(300000+2*IDLE_MS-11);assert(s->disconnections==disconnectBefore+1);
+ poll(300000+2*IDLE_MS-10);assert(s->disconnections==disconnectBefore+2);
+ s->callbacks->onDisconnect(s,peer,0);
+ // Idle deadline across millis wrap.
+ now=UINT32_MAX-1000;s->callbacks->onConnect(s,peer);
+ poll(IDLE_MS-1002);assert(s->disconnections==disconnectBefore+2);
+ poll(IDLE_MS-1001);assert(s->disconnections==disconnectBefore+3);
  s->callbacks->onDisconnect(s,peer,0);
  // A transient driver rejection retries at 1 s spacing, never every tick.
  now=100000;s->callbacks->onConnect(s,peer);s->disconnectOkay=false;
- poll(145000);assert(s->disconnections==disconnectBefore+3);
- poll(145999);assert(s->disconnections==disconnectBefore+3);
- s->disconnectOkay=true;poll(146000);assert(s->disconnections==disconnectBefore+4);
- poll(147000);assert(s->disconnections==disconnectBefore+4);
+ poll(100000+IDLE_MS);assert(s->disconnections==disconnectBefore+4);
+ poll(100000+IDLE_MS+999);assert(s->disconnections==disconnectBefore+4);
+ s->disconnectOkay=true;poll(100000+IDLE_MS+1000);assert(s->disconnections==disconnectBefore+5);
+ poll(100000+IDLE_MS+3000);assert(s->disconnections==disconnectBefore+5);
  s->callbacks->onDisconnect(s,peer,0);
  // Advertising data is refreshed by the owner even if the GAP state says
  // active; the payload setters support live updates without stop/start.
@@ -364,7 +415,7 @@ int main(){
  assert(adv.startCalls==beforeRaceStarts&&adv.stopCalls==0);
  adv.afterScanResponse=nullptr;s->connectedCount=0;
  NimBLEDevice::deinit(true);vQueueDelete(queue);
- std::puts("PASS BLE adapter: security/SC/PIN, fresh TX security, 45 s pairing deadline/wrap, MTU/INFO, paced maximum request, bounded queue/RX/TX, finite backpressure, generation guards and payload-safe advertising recovery");
+ std::puts("PASS BLE adapter: no OS pairing, per-connection nonce, HMAC accept/reject/cross-connection replay, fresh TX handle, idle slot release/wrap/retry, MTU/INFO, paced maximum request, bounded queue/RX/TX, finite backpressure, generation guards and payload-safe advertising recovery");
 }
 '''
 
@@ -385,7 +436,9 @@ with tempfile.TemporaryDirectory(prefix='aqualight-ble-') as directory:
     includes = temp / 'include'
     (includes / 'freertos').mkdir(parents=True)
     for name, value in {'NimBLEDevice.h': NIMBLE, 'Arduino.h': '#pragma once\n#include <cstdint>\nuint32_t millis();\n',
-                        'freertos/FreeRTOS.h': FREERTOS, 'freertos/queue.h': QUEUE}.items():
+                        'freertos/FreeRTOS.h': FREERTOS, 'freertos/queue.h': QUEUE,
+                        'esp_random.h': RANDOM}.items():
         (includes / name).write_text(value)
+    run('hmac', HMAC, temp)
     run('protocol', PROTOCOL, temp)
     run('adapter', ADAPTER, temp, [ROOT / 'src/ble_link.cpp'])

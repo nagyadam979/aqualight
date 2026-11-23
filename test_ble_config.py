@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test private BLE pairing configuration with isolated synthetic credentials."""
+"""Test private BLE command-key configuration with isolated synthetic credentials."""
 import contextlib
 import importlib.util
 import io
@@ -38,11 +38,20 @@ class FakeEnv(dict):
         self.includes.extend(values.get("CPPPATH", []))
 
 
+KEY = "00112233445566778899aabbccddeeff"
+
+
 class BleConfigTests(unittest.TestCase):
-    def private(self, path, value=234567):
+    def private(self, path, value=KEY, **extra):
         if path.exists():
             path.chmod(0o600)
-        path.write_text(json.dumps({"passkey": value}), encoding="utf-8")
+        path.write_text(json.dumps({"commandKey": value, **extra}), encoding="utf-8")
+        path.chmod(0o600)
+
+    def raw(self, path, config):
+        if path.exists():
+            path.chmod(0o600)
+        path.write_text(json.dumps(config), encoding="utf-8")
         path.chmod(0o600)
 
     def cli(self, *args, cwd=None):
@@ -53,15 +62,17 @@ class BleConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "private.json"
             output = Path(directory) / "generated/ble_config.h"
-            for passkey in (100000, 234567, 999999):
-                self.private(source, passkey)
+            for key, extra in ((KEY, {}), ("ff" * 16, {"passkey": 234567}), ("0" * 31 + "1", {"passkey": 999999})):
+                self.private(source, key, **extra)
                 console = io.StringIO()
                 with contextlib.redirect_stdout(console), contextlib.redirect_stderr(console):
                     generator.generate(source, output)
                 self.assertEqual(console.getvalue(), "")
-                self.assertEqual(generator.load_config(source), passkey)
-                self.assertIn(f"constexpr uint32_t passkey = {passkey};", output.read_text())
-                self.assertIn("namespace bleconfig", output.read_text())
+                self.assertEqual(generator.load_config(source), bytes.fromhex(key))
+                header = output.read_text()
+                self.assertIn("constexpr uint8_t commandKey[16] = {" + ", ".join("0x" + key[i:i + 2] for i in range(0, 32, 2)) + "};", header)
+                self.assertNotIn("passkey", header)
+                self.assertIn("namespace bleconfig", header)
                 self.assertEqual(output.stat().st_mode & 0o777, 0o600)
                 before = output.stat().st_mtime_ns
                 generator.generate(source, output)
@@ -73,57 +84,91 @@ class BleConfigTests(unittest.TestCase):
     def test_invalid_permissions_types_fields_and_json(self):
         with tempfile.TemporaryDirectory() as directory:
             source, output = Path(directory) / "private.json", Path(directory) / "header.h"
-            for value in (True, False, None, "234567", 234567.0, 99999, 1000000, [], {}):
+            for value in (True, None, 123, "short", KEY.upper(), "0" * 32, KEY + "0", KEY[:-1] + "g", [], {}):
                 self.private(source, value)
                 with self.subTest(value=value), self.assertRaises(ValueError):
                     generator.generate(source, output)
                 self.assertFalse(output.exists())
+            for passkey in (True, "234567", 99999, 1000000):
+                self.private(source, KEY, passkey=passkey)
+                with self.subTest(passkey=passkey), self.assertRaises(ValueError):
+                    generator.generate(source, output)
+            self.raw(source, {"passkey": 234567})
+            with self.assertRaisesRegex(ValueError, "add-command-key"):
+                generator.generate(source, output)
             for mode in (0o400, 0o640, 0o644, 0o660, 0o700):
                 self.private(source)
                 source.chmod(mode)
                 with self.subTest(mode=mode), self.assertRaises(ValueError):
                     generator.generate(source, output)
-            for text in ('{}', '[]', '{"passkey":234567,"extra":0}', '{"passkey":234567,"passkey":345678}', '{bad'):
+            for text in ('{}', '[]', '{"commandKey":"%s","extra":0}' % KEY,
+                         '{"commandKey":"%s","commandKey":"%s"}' % (KEY, KEY), '{bad'):
                 source.write_text(text); source.chmod(0o600)
                 with self.subTest(text=text), self.assertRaises(ValueError):
                     generator.generate(source, output)
             self.assertFalse(output.exists())
 
-    def test_init_exclusive_uniform_range_and_no_overwrite(self):
+    def test_init_exclusive_random_nonzero_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "private.json"
-            for offset, expected in ((0, 100000), (899999, 999999)):
-                with mock.patch.object(generator.secrets, "randbelow", return_value=offset) as random:
-                    generator.init_config(source)
-                random.assert_called_once_with(900000)
-                self.assertEqual(generator.load_config(source), expected)
-                self.assertEqual(source.stat().st_mode & 0o777, 0o600)
-                before = source.read_bytes(), source.stat().st_mtime_ns
-                with self.assertRaises(FileExistsError):
-                    generator.init_config(source)
-                self.assertEqual((source.read_bytes(), source.stat().st_mtime_ns), before)
-                source.unlink()
+            with mock.patch.object(generator.secrets, "token_hex", side_effect=["0" * 32, "ab" * 16]) as random:
+                generator.init_config(source)
+            self.assertEqual(random.call_args_list, [mock.call(16), mock.call(16)])
+            self.assertEqual(generator.load_config(source), bytes.fromhex("ab" * 16))
+            self.assertEqual(json.loads(source.read_text()), {"commandKey": "ab" * 16})
+            self.assertEqual(source.stat().st_mode & 0o777, 0o600)
+            before = source.read_bytes(), source.stat().st_mtime_ns
+            with self.assertRaises(FileExistsError):
+                generator.init_config(source)
+            self.assertEqual((source.read_bytes(), source.stat().st_mtime_ns), before)
 
-    def test_cli_never_discloses_passkey(self):
+    def test_add_command_key_keeps_legacy_passkey_once(self):
         with tempfile.TemporaryDirectory() as directory:
-            source, output = Path(directory) / "private.json", Path(directory) / "header.h"
-            initialized = self.cli("--init", "--config", source, "--output", output)
-            self.assertEqual(initialized.returncode, 0)
-            passkey = str(generator.load_config(source))
-            self.assertNotIn(passkey, initialized.stdout + initialized.stderr)
-            self.assertIn(passkey, output.read_text())
+            source = Path(directory) / "private.json"
+            self.raw(source, {"passkey": 234567})
+            with mock.patch.object(generator.secrets, "token_hex", return_value="cd" * 16):
+                generator.add_command_key(source)
+            self.assertEqual(json.loads(source.read_text()), {"passkey": 234567, "commandKey": "cd" * 16})
+            self.assertEqual(source.stat().st_mode & 0o777, 0o600)
             before = source.read_bytes()
-            repeated = self.cli("--init", "--config", source)
+            with self.assertRaises(FileExistsError):
+                generator.add_command_key(source)
+            self.assertEqual(source.read_bytes(), before)
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["private.json"])
+
+    def test_cli_never_discloses_key_and_writes_private_setup_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source, output = folder / "private.json", folder / "header.h"
+            self.raw(source, {"passkey": 234567})
+            added = self.cli("--add-command-key", "--config", source, "--output", output)
+            self.assertEqual(added.returncode, 0, added.stderr)
+            key = generator.load_config(source).hex()
+            self.assertNotIn(key, added.stdout + added.stderr)
+            self.assertNotIn("234567", added.stdout + added.stderr)
+            self.assertIn("0x" + key[:2], output.read_text())
+            repeated = self.cli("--add-command-key", "--config", source)
             self.assertNotEqual(repeated.returncode, 0)
-            self.assertNotIn(passkey, repeated.stdout + repeated.stderr)
-            self.assertEqual(before, source.read_bytes())
-            generated = self.cli("--config", source, "--output", output)
-            self.assertEqual(generated.returncode, 0)
-            self.assertNotIn(passkey, generated.stdout + generated.stderr)
+            self.assertNotIn(key, repeated.stdout + repeated.stderr)
+            deployment, link = folder / "deployment.json", folder / "link.txt"
+            deployment.write_text(json.dumps({"url": "https://example.invalid/aqua/", "other": 1}))
+            written = self.cli("--config", source, "--deployment", deployment, "--pairing-link", link)
+            self.assertEqual(written.returncode, 0, written.stderr)
+            self.assertNotIn(key, written.stdout + written.stderr)
+            self.assertEqual(link.read_text(), "https://example.invalid/aqua/#k=" + key + "\n")
+            self.assertEqual(link.stat().st_mode & 0o777, 0o600)
+            again = self.cli("--config", source, "--deployment", deployment, "--pairing-link", link)
+            self.assertNotEqual(again.returncode, 0)
+            for url in ("http://example.invalid/", "https://example.invalid/#x", 5):
+                deployment.write_text(json.dumps({"url": url}))
+                other = folder / "other.txt"
+                bad = self.cli("--config", source, "--deployment", deployment, "--pairing-link", other)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertFalse(other.exists())
             source.chmod(0o644)
             unsafe = self.cli("--config", source, "--output", output)
             self.assertNotEqual(unsafe.returncode, 0)
-            self.assertNotIn(passkey, unsafe.stdout + unsafe.stderr)
+            self.assertNotIn(key, unsafe.stdout + unsafe.stderr)
 
     def test_default_cli_path_is_separate_and_exclusive(self):
         with tempfile.TemporaryDirectory() as directory:

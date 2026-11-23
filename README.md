@@ -29,6 +29,8 @@ Az 1.4.0 USB-n a terráriumra került. A normál firmware-ben a BLE a Wi-Fi/webf
 - [Terrárium, két csatorna](https://aqualight-ble-20261118.info302269.chatgpt.site/): válaszd az **AquaLight terrarium** eszközt.
 - [LED-szalag, egy csatorna](https://aqualight-ble-20261118.info302269.chatgpt.site/led-strip.html): válaszd az **AquaLight LED-szalag** eszközt. A szalagon az 1.4.3 OTA-n telepítve, az ismételt OTA és az AUTO újraindulás utáni folytatása ellenőrizve.
 
+**Előkészítve (1.5.0, még nincs telepítve):** a BLE 2. protokollja elhagyja a PIN-es rendszerpárosítást; az állapot szabadon olvasható, a parancsokat az oldal egy 128 bites vezérlőkulccsal írja alá. A bevezetés sorrendje kötött, lásd [BLE 2. protokoll](docs/BLE-PROTOKOLL-2.md). Az alábbi leírás a jelenleg telepített 1.4.x működését írja le.
+
 Android Chrome-ban a **Csatlakozás** gomb nyitja az eszközválasztót. A rendszer a meglévő hatjegyű párosítási PIN-t kéri, amely a helyi `.ota-credentials-ble.json` fájlban van. A PIN nincs az oldalban. Kapcsolódáskor a felület ellenőrzi a csatornaszámot, állapotot olvas, majd beállítja a telefon idejét. Kézi fényerő, OFF/AUTO mód, napi görbe és élő mérések kezelhetők; egyszerre egy telefon kapcsolódhat. Rossz célboardnál nem küld időt vagy módosítást. A két oldal első betöltés után offline is gyorsítótárazható.
 
 A november 20-i **4. webes kiadás** a védett INFO-ellenőrzés után újra létrehozza az értesítési feliratkozást. A sorban várakozás kerete 20 másodperc, az elindított kérés külön 60 másodpercet kap; lejárt parancsot nem küld újra. Ez külön klienskiadás, nem firmware-frissítés. A Mac-en reprodukált néma válaszhoz ellenőrzött helyreállítási lépést ad; a telefonos és hosszú távú stabilitás még vizsgálandó.

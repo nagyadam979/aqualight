@@ -1,14 +1,27 @@
 #!/usr/bin/env node
 'use strict';
-// Exercises the actual browser BLE transport; no radio, device or PIN needed.
+// Exercises the actual browser BLE transport; no radio, device or real key needed.
 const assert = require('assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
 const {execFileSync} = require('child_process');
-const {BleTransport, UUIDS} = require('./ble-web/ble_transport.js');
+const crypto = require('crypto');
+const {BleTransport, UUIDS, KEY_STORAGE, DOMAIN} = require('./ble-web/ble_transport.js');
+const KEY = '000102030405060708090a0b0c0d0e0f', NONCE = '101112131415161718191a1b1c1d1e1f';
+// Independent device-side check with Node's HMAC, not the browser code path.
+const expectedMac = (key, nonce, id, json) => crypto.createHmac('sha256', Buffer.from(key, 'hex'))
+  .update(Buffer.concat([Buffer.from(DOMAIN), Buffer.from(nonce, 'hex'), Buffer.from([id & 255, id >> 8]), Buffer.from(json)])).digest('hex');
+class MemoryStorage {
+  constructor(values = {}) { this.values = new Map(Object.entries(values)); }
+  getItem(name) { return this.values.has(name) ? this.values.get(name) : null; }
+  setItem(name, value) { this.values.set(name, String(value)); }
+  removeItem(name) { this.values.delete(name); }
+}
 const flush = () => new Promise(resolve => setImmediate(resolve));
+// Signing uses async Web Crypto, so a request reaches the GATT writes a few turns later.
+const until = async condition => { for (let i = 0; i < 100 && !condition(); i++) await flush(); assert.ok(condition()); };
 
 class Clock {
   constructor() { this.time = 0; this.next = 0; this.timers = new Map(); this.delays = []; }
@@ -78,8 +91,11 @@ class Characteristic extends EventTarget {
     assert.equal(owner.receiving.id, id); assert.equal(owner.receiving.received, offset);
     owner.receiving.bytes.set(bytes.subarray(10), offset); owner.receiving.received += count;
     if (owner.receiving.received === total) {
-      const request = JSON.parse(new TextDecoder().decode(owner.receiving.bytes));
-      owner.requests.push({id, request}); owner.receiving = null;
+      const text = new TextDecoder().decode(owner.receiving.bytes), mac = text.slice(0, 64), json = text.slice(64);
+      assert.match(mac, /^[0-9a-f]{64}$/);
+      const request = JSON.parse(json);
+      const valid = mac === expectedMac(owner.key, owner.info.nonce, id, json);
+      owner.requests.push({id, request, mac, valid}); owner.receiving = null;
       if (owner.autoReply || owner.delayedReply) (owner.delayedReply || owner.reply)(id, owner.replyBody);
     }
     owner.writesInFlight--;
@@ -111,7 +127,8 @@ class Device extends EventTarget {
 
 function fixture(info = {}, transportOptions = {}) {
   const owner = {
-    info: {protocol: 1, maxFrame: 180, requestLimit: 2048, responseLimit: 6144, channels: 2, version: '1.4.0-ble', ...info},
+    info: {protocol: 2, auth: 'hmac-sha256', nonce: NONCE, maxFrame: 180, requestLimit: 2048, responseLimit: 6144, channels: 2, version: '1.4.0-ble', ...info},
+    key: KEY,
     order: [], discoveries: [], choices: [], frames: [], requests: [], receiving: null, writesInFlight: 0, connections: 0,
     autoReply: true, authenticationError: false, stopError: false, startError: false, delayedReply: null,
     notificationsActive: true, notificationEpoch: 0,
@@ -133,7 +150,8 @@ function fixture(info = {}, transportOptions = {}) {
   const clock = new Clock();
   const bluetooth = {requestDevice: async options => { owner.choices.push(options); return owner.device; }};
   const transport = new BleTransport({bluetooth, secureContext: true, now: () => clock.time,
-    setTimer: (callback, delay) => clock.set(callback, delay), clearTimer: id => clock.clear(id), ...transportOptions});
+    setTimer: (callback, delay) => clock.set(callback, delay), clearTimer: id => clock.clear(id),
+    storage: new MemoryStorage({[KEY_STORAGE]: KEY}), subtle: crypto.webcrypto.subtle, ...transportOptions});
   owner.transport = transport;
   return {owner, clock, transport};
 }
@@ -172,6 +190,7 @@ async function protocolTests() {
     await transport.request('/api/maintenance/ap', {});
     assert.equal(owner.requests.at(-1).request.path, '/api/maintenance/ap');
     assert.equal(owner.requests.at(-1).request.method, 'POST');
+    assert.ok(owner.requests.every(request => request.valid), 'every request carries a MAC valid for this nonce and ID');
     const count = owner.frames.length;
     await assert.rejects(transport.request('/api/wifi', {password: 'never-sent'}), /nem érhető el/);
     await assert.rejects(transport.request('/api/program', {warmPoints: 'x'.repeat(3000)}), /túl hosszú/);
@@ -180,7 +199,7 @@ async function protocolTests() {
   }
 
   const auth = fixture(); auth.owner.authenticationError = true;
-  await assert.rejects(auth.transport.connect(), /párosítás nem sikerült/);
+  await assert.rejects(auth.transport.connect(), /kapcsolódás nem sikerült/);
   assert.equal(auth.transport.connected, false); assert.equal(auth.owner.frames.length, 0);
   assert.equal(auth.owner.device.gatt.connected, false);
   const stopBeforeActive = fixture(); stopBeforeActive.owner.notificationsActive = false;
@@ -189,14 +208,62 @@ async function protocolTests() {
   assert.equal(stopBeforeActive.owner.notificationsActive, false, 'STOP without active context is a no-op');
   for (const failure of ['stopError', 'startError']) {
     const subscription = fixture(); subscription.owner[failure] = true;
-    await assert.rejects(subscription.transport.connect(), /párosítás nem sikerült/);
+    await assert.rejects(subscription.transport.connect(), /kapcsolódás nem sikerült/);
     assert.equal(subscription.transport.connected, false);
     assert.deepEqual(subscription.owner.order, failure === 'stopError' ? ['info', 'start', 'stop'] : ['info', 'start']);
   }
-  for (const info of [{protocol: 2}, {maxFrame: 181}, {requestLimit: 65535}, {responseLimit: 65535}]) {
+  for (const info of [{protocol: 3}, {auth: 'none'}, {nonce: undefined}, {nonce: NONCE.toUpperCase()}, {nonce: NONCE + '0'},
+    {maxFrame: 181}, {requestLimit: 65535}, {responseLimit: 65535}]) {
     const invalid = fixture(info); await assert.rejects(invalid.transport.connect(), /nem támogatott/);
     assert.equal(invalid.transport.connected, false);
   }
+  const legacy = fixture({protocol: 1, auth: undefined, nonce: undefined});
+  await assert.rejects(legacy.transport.connect(), /régi, PIN-es firmware/);
+
+  // Cross-checked vector shared with the C++ adapter test and Python hmac.
+  const vector = fixture(); await vector.transport.connect(); vector.transport.nextId = 0x0102;
+  await vector.transport.request('/api/mode', {mode: 'auto'});
+  assert.equal(vector.owner.requests[0].id, 0x0102);
+  assert.equal(vector.owner.requests[0].mac, 'c9b46eb0e49daa5192805110edee2be394f83a222255e6d0f8b794aca2bf775c');
+  // A new connection uses the new nonce.
+  vector.transport.disconnect(); vector.owner.info.nonce = 'ff'.repeat(16); await vector.transport.connect();
+  await vector.transport.request('/api/mode', {mode: 'off'});
+  assert.ok(vector.owner.requests[1].valid); assert.notEqual(vector.owner.requests[1].mac, vector.owner.requests[0].mac);
+  // A device holding another key sees an invalid MAC (the device then answers 401).
+  vector.owner.key = 'ab'.repeat(16); await vector.transport.request('/api/mode', {mode: 'off'});
+  assert.equal(vector.owner.requests[2].valid, false);
+
+  // Without a key: reads are sent with an all-zero MAC, commands never leave the phone.
+  const readOnly = fixture({}, {storage: new MemoryStorage()});
+  assert.equal(readOnly.transport.hasKey, false); await readOnly.transport.connect();
+  await readOnly.transport.request('/api/state');
+  assert.equal(readOnly.owner.requests[0].mac, '0'.repeat(64));
+  const framesBefore = readOnly.owner.frames.length;
+  await assert.rejects(readOnly.transport.request('/api/mode', {mode: 'off'}), /vezérlőkulcs/);
+  assert.equal(readOnly.owner.frames.length, framesBefore);
+
+  // Key management: validation, normalization, persistence, setup-link import.
+  const storage = new MemoryStorage(), keyEvents = [];
+  const keys = new BleTransport({bluetooth: {requestDevice() {}}, secureContext: true, storage, subtle: crypto.webcrypto.subtle});
+  keys.addEventListener('key', () => keyEvents.push(keys.hasKey));
+  for (const bad of ['', 'xyz', KEY.slice(1), KEY + '0', '0'.repeat(32), KEY.replace('0', 'g'), null, 5])
+    assert.equal(keys.setKey(bad), false);
+  assert.equal(keys.hasKey, false); assert.equal(storage.getItem(KEY_STORAGE), null);
+  assert.equal(keys.setKey(' 00010203-04050607-08090A0B-0C0D0E0F '), true);
+  assert.equal(storage.getItem(KEY_STORAGE), KEY);
+  keys.clearKey(); assert.equal(keys.hasKey, false); assert.equal(storage.getItem(KEY_STORAGE), null);
+  const replaced = [];
+  const history = {replaceState: (state, title, url) => replaced.push(url)};
+  assert.equal(keys.importKeyFromLocation({hash: '#other', pathname: '/a/', search: ''}, history), false);
+  assert.equal(keys.importKeyFromLocation({hash: '#k=' + KEY.slice(2), pathname: '/a/', search: ''}, history), false);
+  assert.deepEqual(replaced, []);
+  assert.equal(keys.importKeyFromLocation({hash: '#k=' + KEY.toUpperCase(), pathname: '/a/led-strip.html', search: '?x=1'}, history), true);
+  assert.deepEqual(replaced, ['/a/led-strip.html?x=1']); assert.equal(storage.getItem(KEY_STORAGE), KEY);
+  assert.deepEqual(keyEvents, [true, false, true]);
+  assert.equal(new BleTransport({storage, subtle: crypto.webcrypto.subtle}).hasKey, true, 'stored key survives reload');
+  const broken = {getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, removeItem() { throw new Error('blocked'); }};
+  const session = new BleTransport({storage: broken, subtle: crypto.webcrypto.subtle});
+  assert.equal(session.hasKey, false); assert.equal(session.setKey(KEY), true); assert.equal(session.hasKey, true);
 
   const stale = fixture(); await stale.transport.connect(); stale.owner.autoReply = false;
   const first = stale.transport.request('/api/state'); await flush();
@@ -223,7 +290,7 @@ async function protocolTests() {
   const mutationOutcome = mutation.then(() => null, error => error);
   const queued = timeout.transport.request('/api/state');
   let queuedDone = false; queued.catch(() => { queuedDone = true; });
-  await flush(); assert.equal(timeout.owner.requests.length, 1);
+  await until(() => timeout.owner.requests.length === 1);
   assert.ok(timeout.clock.delays.includes(20000)); assert.ok(timeout.clock.delays.includes(60000));
   await timeout.clock.advance(20001);
   assert.equal(queuedDone, true); assert.equal(timeout.transport.connected, true, 'queue expiry must not abort active request');
@@ -268,7 +335,7 @@ async function protocolTests() {
   const inFlight = disconnected.transport.request('/api/manual', {warm: '23', cool: '18'});
   const inQueue = disconnected.transport.request('/api/state');
   const disconnectResults = Promise.allSettled([inFlight, inQueue]);
-  await flush(); disconnected.owner.device.gatt.disconnect();
+  await until(() => disconnected.owner.requests.length === 1); disconnected.owner.device.gatt.disconnect();
   assert.ok((await disconnectResults).every(result => result.status === 'rejected'));
   assert.equal(disconnected.owner.requests.length, 1);
 
@@ -295,7 +362,7 @@ async function protocolTests() {
   await exhausted.transport.request('/api/state');
   await assert.rejects(exhausted.transport.request('/api/state'), /azonosítók elfogytak/);
   assert.equal(exhausted.owner.requests.length, 1);
-  console.log('PASS BLE transport: authenticated INFO, 20/180B fragmentation, UTF-8, serialized GATT writes/IDs, reconnect, stale frames, limits, timeout/disconnect without mutation replay');
+  console.log('PASS BLE transport: protocol 2 INFO/nonce, HMAC vector/reconnect/wrong key, read-only without key, key storage/import, 20/180B fragmentation, UTF-8, serialized GATT writes/IDs, reconnect, stale frames, limits, timeout/disconnect without mutation replay');
 }
 
 async function exportTests() {
@@ -305,6 +372,7 @@ async function exportTests() {
     const page = fs.readFileSync(path.join(directory, 'index.html'), 'utf8');
     assert.match(page, /window\.AQUA_BLE_MODE = true/);
     assert.match(page, /id="graph"/); assert.match(page, /id="saveProgram"/); assert.match(page, /id="bleConnect"/);
+    assert.match(page, /id="bleKeyInput"/); assert.match(page, /id="bleKeySave"/); assert.match(page, /id="bleKeyClear"/);
     assert.match(page, /name="viewport"/); assert.match(page, /manifest\.webmanifest/);
     assert.doesNotMatch(page, /(?:passkey|pin)\s*[:=]\s*['"]?\d{6}/i);
     const stripPage = fs.readFileSync(path.join(directory, 'led-strip.html'), 'utf8');

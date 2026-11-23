@@ -1,4 +1,6 @@
-/* AquaLight BLE pilot, protocol 1. No credentials or device state are persisted.
+/* AquaLight BLE, protocol 2. No OS pairing: state reads are open, commands are
+ * signed with HMAC-SHA256 under a 128-bit command key. The key is the only
+ * thing persisted (localStorage of this origin); device state is not.
  * Browser API: https://developer.chrome.com/docs/capabilities/bluetooth
  */
 (function (root) {
@@ -9,7 +11,15 @@
     tx: 'a9f00003-7e2a-4d76-9c43-819d9b3b6a10',
     info: 'a9f00004-7e2a-4d76-9c43-819d9b3b6a10'
   });
-  const HEADER = 10, REQUEST_LIMIT = 2048, RESPONSE_LIMIT = 6144;
+  const HEADER = 10, REQUEST_LIMIT = 2048, RESPONSE_LIMIT = 6144, MAC_HEX = 64;
+  const KEY_STORAGE = 'aqualight.bleCommandKey', DOMAIN = 'AquaLight-BLE-2';
+  const UNSIGNED = '0'.repeat(MAC_HEX);
+  const normalizeKey = value => {
+    const key = typeof value === 'string' ? value.trim().toLowerCase().replace(/[\s-]/g, '') : '';
+    return /^[0-9a-f]{32}$/.test(key) && !/^0+$/.test(key) ? key : null;
+  };
+  const hexBytes = hex => Uint8Array.from(hex.match(/../g), byte => parseInt(byte, 16));
+  const toHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
   const POST_PATHS = new Set(['/api/mode', '/api/manual', '/api/program', '/api/time', '/api/maintenance/ap']);
 
   class BleTransport extends EventTarget {
@@ -23,6 +33,11 @@
       this.queueTimeoutMs = options.queueTimeoutMs === undefined ? 20000 : options.queueTimeoutMs;
       this.timeoutMs = options.timeoutMs === undefined ? 60000 : options.timeoutMs;
       this.writePauseMs = options.writePauseMs === undefined ? 5 : options.writePauseMs;
+      this.storage = options.storage !== undefined ? options.storage : (() => { try { return root.document ? root.localStorage || null : null; } catch { return null; } })();
+      this.subtle = options.subtle || (root.crypto && root.crypto.subtle) || null;
+      this.keyHex = null; this.cryptoKey = null;
+      try { this.keyHex = normalizeKey(this.storage && this.storage.getItem(KEY_STORAGE)); } catch { this.keyHex = null; }
+      this.nonce = null;
       this.device = this.rx = this.tx = this.info = null;
       this.connected = false;
       this.connecting = false;
@@ -38,6 +53,50 @@
       return !!(this.secureContext && this.bluetooth && typeof this.bluetooth.requestDevice === 'function');
     }
 
+    get hasKey() { return !!this.keyHex; }
+
+    // Returns false for a malformed key; nothing is stored then.
+    setKey(value) {
+      const key = normalizeKey(value);
+      if (!key) return false;
+      this.keyHex = key; this.cryptoKey = null;
+      try { if (this.storage) this.storage.setItem(KEY_STORAGE, key); } catch { /* Session-only key. */ }
+      this.dispatchEvent(new Event('key'));
+      return true;
+    }
+
+    clearKey() {
+      this.keyHex = null; this.cryptoKey = null;
+      try { if (this.storage) this.storage.removeItem(KEY_STORAGE); } catch { /* Nothing stored. */ }
+      this.dispatchEvent(new Event('key'));
+    }
+
+    // One-time setup link: page#k=<32 hex>. The fragment never reaches a server;
+    // it is removed from the address bar and history once read.
+    importKeyFromLocation(location, history) {
+      if (!location || typeof location.hash !== 'string') return false;
+      const match = /^#k=([0-9a-fA-F]{32})$/.exec(location.hash);
+      if (!match) return false;
+      const stored = this.setKey(match[1]);
+      if (history && typeof history.replaceState === 'function')
+        history.replaceState(null, '', location.pathname + location.search);
+      return stored;
+    }
+
+    async sign(id, json) {
+      if (!this.keyHex) return UNSIGNED;
+      if (!this.subtle) throw new Error('A böngésző nem támogatja a parancsok aláírását.');
+      if (!this.cryptoKey)
+        this.cryptoKey = await this.subtle.importKey('raw', hexBytes(this.keyHex), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+      const domain = new TextEncoder().encode(DOMAIN);
+      const message = new Uint8Array(domain.length + this.nonce.length + 2 + json.length);
+      message.set(domain, 0); message.set(this.nonce, domain.length);
+      message[domain.length + this.nonce.length] = id & 255;
+      message[domain.length + this.nonce.length + 1] = id >> 8;
+      message.set(json, domain.length + this.nonce.length + 2);
+      return toHex(new Uint8Array(await this.subtle.sign('HMAC', this.cryptoKey, message)));
+    }
+
     state(name, error) {
       const event = new Event('state');
       Object.defineProperty(event, 'detail', {value: {state: name, error: error ? error.message : '', info: this.info}});
@@ -47,7 +106,7 @@
     clearCharacteristics() {
       if (this.tx) this.tx.removeEventListener('characteristicvaluechanged', this.onNotification);
       if (this.device) this.device.removeEventListener('gattserverdisconnected', this.onDisconnected);
-      this.rx = this.tx = this.info = null;
+      this.rx = this.tx = this.info = null; this.nonce = null;
     }
 
     failSession(error, state = 'disconnected') {
@@ -79,7 +138,7 @@
       const current = () => { if (this.generation !== generation) throw new Error('A kapcsolódás megszakadt.'); };
       try {
         // requestDevice is called before the first await, inside the button's
-        // user gesture. The Android pairing UI owns PIN entry and bonding.
+        // user gesture. Protocol 2 needs no OS pairing.
         const device = await this.bluetooth.requestDevice({filters: [{services: [UUIDS.service]}]});
         current();
         this.device = device;
@@ -91,25 +150,26 @@
           const rx = await service.getCharacteristic(UUIDS.rx); current();
           const infoCharacteristic = await service.getCharacteristic(UUIDS.info); current();
           if (typeof rx.writeValueWithResponse !== 'function') throw new Error('A böngésző nem támogatja a visszaigazolt Bluetooth-írást.');
-          // Protected INFO read triggers Android's authenticated pairing flow.
           const value = await infoCharacteristic.readValue(); current();
           const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
           const info = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
           const maxFrame = info.maxFrame === undefined ? 20 : info.maxFrame;
-          if (info.protocol !== 1 || !Number.isInteger(maxFrame) || maxFrame < 20 || maxFrame > 180 ||
+          if (info.protocol !== 2 || info.auth !== 'hmac-sha256' || typeof info.nonce !== 'string' || !/^[0-9a-f]{32}$/.test(info.nonce) ||
+              !Number.isInteger(maxFrame) || maxFrame < 20 || maxFrame > 180 ||
               !Number.isInteger(info.requestLimit) || info.requestLimit < 1 || info.requestLimit > REQUEST_LIMIT ||
               !Number.isInteger(info.responseLimit) || info.responseLimit < 1 || info.responseLimit > RESPONSE_LIMIT ||
               ![1, 2].includes(info.channels) || typeof info.version !== 'string' || !info.version || info.version.length > 64)
-            throw new Error('A vezérlő Bluetooth-protokollja nem támogatott.');
+            throw new Error(info.protocol === 1 ? 'A vezérlőn még a régi, PIN-es firmware fut. Frissítsd a vezérlőt.' : 'A vezérlő Bluetooth-protokollja nem támogatott.');
           if (expectedChannels !== undefined && info.channels !== expectedChannels)
             throw new Error('Másik vezérlőt választottál. Ehhez az oldalhoz ' + (expectedChannels === 1 ? 'az egycsatornás led-szallag' : 'a kétcsatornás terrárium') + ' szükséges.');
           this.tx = tx; this.rx = rx;
           tx.addEventListener('characteristicvaluechanged', this.onNotification);
           // Establish a browser notification session before stopping it: a
-          // bare stop may be a no-op. Re-arm only after authenticated INFO.
+          // bare stop may be a no-op. Re-arm only after a valid INFO.
           await tx.startNotifications(); current();
           await tx.stopNotifications(); current();
           await tx.startNotifications(); current();
+          this.nonce = hexBytes(info.nonce);
           this.info = Object.freeze({...info, maxFrame});
           this.nextId = 1;
           this.connected = true; this.connecting = false;
@@ -117,12 +177,12 @@
           return this.info;
         })();
         const timeout = new Promise((resolve, reject) => {
-          timer = this.setTimer(() => reject(new Error('A Bluetooth-párosítás időtúllépéssel megszakadt.')), 45000);
+          timer = this.setTimer(() => reject(new Error('A Bluetooth-kapcsolódás időtúllépéssel megszakadt.')), 45000);
         });
         return await Promise.race([handshake, timeout]);
       } catch (error) {
         const message = new Error(error.name === 'NotFoundError' ? 'Nem választottál Bluetooth-vezérlőt.' :
-          'A Bluetooth-kapcsolódás vagy párosítás nem sikerült. ' + (error.message || ''));
+          'A Bluetooth-kapcsolódás nem sikerült. ' + (error.message || ''));
         if (this.generation === generation) this.failSession(message, 'error');
         throw message;
       } finally { if (timer !== undefined) this.clearTimer(timer); }
@@ -133,9 +193,11 @@
       const method = form === undefined ? 'GET' : 'POST';
       if (method === 'GET' ? path !== '/api/state' : !POST_PATHS.has(path))
         return Promise.reject(new Error('Ez a művelet a Bluetooth-próbában nem érhető el.'));
+      if (method === 'POST' && !this.keyHex)
+        return Promise.reject(new Error('Nincs megadva vezérlőkulcs, ezért csak olvasni lehet. Nyisd meg egyszer a beállító linket, vagy add meg a kulcsot.'));
       const encodedForm = form === undefined ? '' : new URLSearchParams(form).toString();
       const bytes = new TextEncoder().encode(JSON.stringify({method, path, form: encodedForm}));
-      if (bytes.length > this.info.requestLimit) return Promise.reject(new Error('A parancs túl hosszú a Bluetooth-kapcsolathoz.'));
+      if (bytes.length + MAC_HEX > this.info.requestLimit) return Promise.reject(new Error('A parancs túl hosszú a Bluetooth-kapcsolathoz.'));
       if (this.queue.length + (this.active ? 1 : 0) >= 4) return Promise.reject(new Error('A vezérlő még az előző műveleteket végzi.'));
       return new Promise((resolve, reject) => {
         const job = {bytes, resolve, reject, queueDeadline: this.now() + this.queueTimeoutMs};
@@ -171,17 +233,20 @@
       }, this.timeoutMs);
       (async () => {
         try {
+          const mac = new TextEncoder().encode(await this.sign(active.id, job.bytes));
+          const body = new Uint8Array(mac.length + job.bytes.length);
+          body.set(mac, 0); body.set(job.bytes, mac.length);
           const chunkSize = this.info.maxFrame - HEADER;
-          for (let offset = 0; offset < job.bytes.length; offset += chunkSize) {
+          for (let offset = 0; offset < body.length; offset += chunkSize) {
             if (this.active !== active || generation !== this.generation) return;
-            const count = Math.min(chunkSize, job.bytes.length - offset);
+            const count = Math.min(chunkSize, body.length - offset);
             const frame = new Uint8Array(HEADER + count), view = new DataView(frame.buffer);
             view.setUint8(0, 1); view.setUint8(1, 1);
             view.setUint16(2, active.id, true); view.setUint16(4, offset, true);
-            view.setUint16(6, job.bytes.length, true); view.setUint16(8, count, true);
-            frame.set(job.bytes.subarray(offset, offset + count), HEADER);
+            view.setUint16(6, body.length, true); view.setUint16(8, count, true);
+            frame.set(body.subarray(offset, offset + count), HEADER);
             await this.rx.writeValueWithResponse(frame);
-            if (this.writePauseMs && offset + count < job.bytes.length)
+            if (this.writePauseMs && offset + count < body.length)
               await new Promise(resolve => this.setTimer(resolve, this.writePauseMs));
           }
           if (this.active !== active) return;
@@ -232,5 +297,5 @@
   }
 
   root.AquaBleTransport = new BleTransport();
-  if (typeof module !== 'undefined' && module.exports) module.exports = {BleTransport, UUIDS};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {BleTransport, UUIDS, KEY_STORAGE, DOMAIN};
 })(typeof window !== 'undefined' ? window : globalThis);
