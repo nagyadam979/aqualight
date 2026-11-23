@@ -71,7 +71,7 @@ assert.match(fs.readFileSync(path.join(__dirname, 'src/maintenance.cpp'), 'utf8'
 console.log('PASS hub: local initial tab; both hosting variants; same-origin peer target; ARIA and keyboard tabs; offline peer isolation; drafts survive without reload or API writes; root/control routes and hostname integration');
 
 const elements = new Map(), all = [], calls = [], timers = new Map();
-let activeElement = null, nextTimer = 1, heldPath = null, release = null, holdNextGet = false, releaseGet = null, updateRequestError = '';
+let activeElement = null, nextTimer = 1, heldPath = null, release = null, holdNextGet = false, releaseGet = null;
 
 class Element {
   constructor(tag = 'div') {
@@ -159,10 +159,6 @@ const context = vm.createContext({
     if (options.method === 'POST') {
       assert.equal(options.headers['X-Aqua-Request'], '1');
       const data = Object.fromEntries(new URLSearchParams(options.body));
-      if (route === '/api/update/check') {
-        assert.deepEqual(Object.keys(data), []);
-        if (updateRequestError) return {ok: false, status: 503, json: async () => ({ok: false, error: updateRequestError})};
-      }
       if (route === '/api/manual') {
         if (state.mode !== 'manual') return {ok: false, status: 409, json: async () => ({ok: false, error: 'Előbb kapcsold be a kézi módot.'})};
         state.manualWarm = state.warm = Number(data.warm); state.manualCool = state.cool = Number(data.cool);
@@ -448,7 +444,6 @@ function meshView(hostChannels, search, role, bleAdapter = null) {
     network: {connected: role === 'master', ssid: 'Home', ip: '192.168.1.106', apActive: false},
     mesh: {role, peerOnline: true, peerAgeSec: 1, channel: 4, masterNetworkConnected: true, ready: true, rxDropped: 0},
     transport: {remote: search.includes('target=peer'), online: true, ageSec: 0},
-    update: {configured: true, state: 'waiting', version: '1.3.0', progress: 0, last_check: 0},
     maintenance: {version: '1.3.0', localOtaReady: false, telnetReady: false, localOtaBusy: false}
   };
   let now = 1793100000000, timerCounter = 0, nextCommand = 40;
@@ -650,9 +645,7 @@ async function meshUiTest() {
   assert.equal(peer.run('single'), true); assert.equal(peer.document.documentElement.dataset.channels, '1');
   assert.equal(peer.nodes.get('deviceName').textContent, 'led-szallag');
   assert.equal(peer.calls[0].route, '/api/peer/state');
-  assert.equal(peer.nodes.get('checkUpdate').disabled, true);
   assert.equal(peer.nodes.get('maintenanceApAction').hidden, false);
-  assert.match(peer.nodes.get('updateStatus').textContent, /Helyi frissítés szükséges/);
   assert.match(peer.nodes.get('meshRole').textContent, /Társvezérlő/);
   assert.equal(peer.nodes.get('localOtaAddress').textContent, 'led-control-1ch.local:3232');
   assert.equal(peer.nodes.get('telnetAddress').textContent, 'led-control-1ch.local:23');
@@ -710,7 +703,7 @@ async function meshUiTest() {
   assert.doesNotMatch(master.nodes.get('timeInfo').textContent, /fővezérlője szinkronizálja|erről az eszközről/);
   assert.match(master.nodes.get('wifiHelp').textContent, /saját hotspotot nem indít.*hotspotot a led-szallag biztosítja/);
   assert.equal(master.run('single'), false); assert.equal(master.document.documentElement.dataset.channels, '2');
-  assert.equal(master.nodes.get('checkUpdate').disabled, false); assert.equal(master.nodes.get('maintenanceApAction').hidden, true);
+  assert.equal(master.nodes.get('maintenanceApAction').hidden, true);
   await master.run("changeMode('manual')"); assert.equal(master.calls.find(call => call.options.method === 'POST').route, '/api/peer/mode');
   // Local operation does not depend on the other panel's online state.
   const local = meshView(2, '?channels=1', 'master'); await flush(); await flush();
@@ -907,73 +900,27 @@ async function meshUiTest() {
   assert.equal(elements.get('storageNotice').hidden, false);
   const draftBeforeUpdate = run('JSON.stringify(draft)'), modeBeforeUpdate = state.mode;
   const manualBeforeUpdate = [state.manualWarm, state.manualCool];
-  const checkButton = elements.get('checkUpdate');
-  assert.equal(checkButton.disabled, true); // Update data is optional, never assumed configured.
+  // Firmware is updated only locally: the page shows the running version and local-access status.
+  assert.equal(elements.get('checkUpdate'), undefined, 'No cloud update control remains');
   assert.equal(elements.get('firmwareVersion').textContent, '—');
   state.maintenance = {version: '1.1.0', localOtaReady: true, telnetReady: true, localOtaBusy: false};
-  state.update = {configured: true, state: 'waiting', version: '1.1.0', release_id: '', progress: 0, last_check: 0, error: ''};
   await run('refresh()');
-  assert.equal(checkButton.disabled, false);
   assert.equal(elements.get('firmwareVersion').textContent, '1.1.0');
-  assert.equal(elements.get('availableVersion').hidden, true);
   assert.equal(elements.get('localOtaStatus').textContent, 'Elérhető');
   assert.equal(elements.get('telnetStatus').textContent, 'Elérhető');
-  heldPath = '/api/update/check';
-  const check = checkButton.listeners.click(); await flush();
-  assert.equal(checkButton.disabled, true); assert.equal(run('updateCheckPending'), true);
-  const checksBeforeDoubleClick = calls.filter(call => call.route === '/api/update/check').length;
-  await checkButton.listeners.click();
-  assert.equal(calls.filter(call => call.route === '/api/update/check').length, checksBeforeDoubleClick);
-  release(); await check; heldPath = null;
-  assert.equal(run('updateCheckPending'), false);
-  const updatePost = calls.find(call => call.route === '/api/update/check');
-  assert.equal(updatePost.options.body, '');
-  assert.match(elements.get('toast').textContent, /sorba állította/); // HTTP202 is queued, not installed.
-  assert.equal(elements.get('updateStatus').textContent, 'Várakozás a következő ellenőrzésre.');
-  for (const busyState of ['checking', 'downloading', 'ready', 'rebooting', 'pending_validation']) {
-    state.update.state = busyState; await run('refresh()');
-    assert.equal(checkButton.disabled, true);
-  }
-  state.update.state = 'downloading'; state.update.progress = 27.5; await run('refresh()');
-  assert.equal(elements.get('updateProgressRow').hidden, false);
-  assert.equal(elements.get('updateProgress').value, 28);
-  assert.equal(elements.get('updatePercent').textContent, '28%');
-  state.update.state = 'error'; state.update.error = '<img src=x onerror=alert(1)>';
-  state.update.available_version = '<b>1.2.0</b>'; state.update.version = '<script>bad()</script>';
-  state.update.last_check = Date.UTC(2026, 9, 27, 12, 0) / 1000; await run('refresh()');
-  assert.equal(checkButton.disabled, false);
-  assert.equal(elements.get('updateDetail').textContent, state.update.error);
-  assert.equal(elements.get('updateDetail').innerHTML, undefined);
-  assert.equal(elements.get('firmwareVersion').textContent, state.update.version);
+  state.maintenance.version = '<script>bad()</script>'; state.maintenance.localOtaBusy = true; await run('refresh()');
+  assert.equal(elements.get('firmwareVersion').textContent, '<script>bad()</script>');
   assert.equal(elements.get('firmwareVersion').innerHTML, undefined);
-  assert.equal(elements.get('availableVersion').textContent, state.update.available_version);
-  assert.match(elements.get('lastUpdateCheck').textContent, /13:00/);
-  state.update.state = '<svg onload=bad()>'; await run('refresh()');
-  assert.equal(elements.get('updateStatus').textContent, 'A frissítési állapot nem ismert.');
-  state.update.state = 'constructor'; await run('refresh()');
-  assert.equal(elements.get('updateStatus').textContent, 'A frissítési állapot nem ismert.');
-  state.update.state = 'waiting'; state.update.error = ''; state.update.configured = false; await run('refresh()');
-  assert.equal(checkButton.disabled, true);
-  state.update.configured = true; state.maintenance.localOtaBusy = true; await run('refresh()');
-  assert.equal(checkButton.disabled, true);
-  state.maintenance.localOtaBusy = false; await run('refresh()');
-  updateRequestError = 'Az eszköz most nem tud csatlakozni.'; await checkButton.listeners.click();
-  assert.equal(run('updateCheckPending'), false); assert.equal(checkButton.disabled, false);
-  assert.equal(elements.get('updateStatus').textContent, 'Az ellenőrzés indítása nem sikerült.');
-  assert.equal(elements.get('updateDetail').textContent, updateRequestError);
-  updateRequestError = '';
-  state.update.state = 'rebooting'; await run('refresh()'); run('connection(false)');
-  assert.equal(checkButton.disabled, true);
-  state.update.state = 'healthy'; state.update.version = '1.2.0'; await run('refresh()');
-  assert.equal(elements.get('firmwareVersion').textContent, '1.2.0');
-  delete state.update; await run('refresh()');
-  assert.equal(checkButton.disabled, true);
-  assert.equal(elements.get('firmwareVersion').textContent, '1.1.0'); // Local-maintenance fallback.
+  assert.equal(elements.get('localOtaStatus').textContent, 'Helyi frissítés folyamatban');
+  state.maintenance.version = '1.1.0'; state.maintenance.localOtaBusy = false;
+  delete state.maintenance; await run('refresh()');
+  assert.equal(elements.get('firmwareVersion').textContent, '—');
+  assert.equal(calls.filter(call => call.route === '/api/update/check').length, 0);
   assert.equal(run('JSON.stringify(draft)'), draftBeforeUpdate);
   assert.equal(state.mode, modeBeforeUpdate);
   assert.deepEqual([state.manualWarm, state.manualCool], manualBeforeUpdate);
   await diagnosticsTest();
   await meshUiTest();
   await bleModeUiTest();
-  console.log('PASS UI: independent curves; drag/capture/coordinates; bounds/collision; mouse/touch dedup; point limits; keyboard focus; unsaved drafts; atomic API; explicit manual ON/OFF; guarded slider writes; stale polls and save/edit races; sensor/clock/storage status; OTA optional/pending/error/progress/reconnect state');
+  console.log('PASS UI: independent curves; drag/capture/coordinates; bounds/collision; mouse/touch dedup; point limits; keyboard focus; unsaved drafts; atomic API; explicit manual ON/OFF; guarded slider writes; stale polls and save/edit races; sensor/clock/storage status; firmware version and local-OTA status, no cloud update control');
 })().catch(error => { console.error(error); process.exitCode = 1; });

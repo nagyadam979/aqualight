@@ -15,7 +15,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
 main = (SRC / "main.cpp").read_text()
-cloud = (SRC / "cloud_update.cpp").read_text()
 maintenance = (SRC / "maintenance.cpp").read_text()
 board = (SRC / "board_link.cpp").read_text()
 
@@ -34,7 +33,6 @@ FIXTURE = r'''
 #include <type_traits>
 #include "board_link.h"
 #include "local_sampling.h"
-#include "ota_contract.h"
 #include "schedule.h"
 #include "wifi_recovery.h"
 
@@ -122,9 +120,6 @@ bool online(uint32_t now) { return protocol.online(now); }
 uint32_t ageMs(uint32_t now) { return protocol.ageMs(now); }
 Counters counters() { return protocol.counters(); }
 }
-namespace ledota {
-bool configured = MASTER;
-}
 namespace maintenance {
 bool otaReady = true, telnetReady = true, localInProgress = false, ownsOtaLock = false, pendingReboot = false;
 }
@@ -175,16 +170,8 @@ void loadState() {
     // The Wi-Fi route permits any non-NUL SSID up to 32 bytes. Each byte
     // here is escaped to six bytes by production jsonString().
     std::memset(wifi.ssid, 1, sizeof(wifi.ssid) - 1);
-    const std::string releaseId(64, 'a'), version(64, '9');
-    assert(ledota::validIdentifier(releaseId));
-    assert(ledota::validIdentifier(version, true));
-    std::strcpy(ledota::state.releaseId, releaseId.c_str());
-    std::strcpy(ledota::state.availableVersion, version.c_str());
-    ledota::state.lastCheck = 4102444799;
-    ledota::setState("error", "OTA versions must use numeric MAJOR.MINOR.PATCH");
   } else {
     apActive = masterNetworkConnected = true;
-    ledota::setState("local_only");
   }
 }
 
@@ -225,10 +212,7 @@ def main_test():
     ini = (ROOT / "platformio.ini").read_text()
     version = re.search(r'LED_CONTROL_VERSION=\\"([^"\\]+)\\"', ini).group(1)
     production = (
-        'namespace ledota {\n' + region(cloud, "struct State {", "\nstd::atomic<bool> queued")
-        + region(cloud, "void setState(", "\ncJSON *strictJson(")
-        + region(cloud, "String stateJson()", "}  // namespace ledota") + '}\n'
-        + 'namespace maintenance {\n'
+        'namespace maintenance {\n'
         + region(maintenance, "String stateJson()", "\nbool rebootRequested()") + '}\n'
         + 'namespace boardlink {\n'
         + region(board, "bool publishState(", "\nuint32_t queueCommand(") + '}\n'
@@ -262,7 +246,7 @@ def main_test():
             assert parsed_loaded["diagnostics"]["sensor"]["lastCause"] == "busy_timeout"
             assert parsed_loaded["diagnostics"]["sensor"]["lastEspErr"] == -2147483648
             assert parsed_loaded["network"]["ssid"] == ("\x01" * 32 if channels == 2 else "")
-            assert parsed_loaded["update"]["state"] == ("error" if channels == 2 else "local_only")
+            assert "update" not in parsed_loaded
             print(f"PASS {profile}: ESP-NOW state round-trip, {len(default)} B default / {len(loaded)} B loaded")
 
 

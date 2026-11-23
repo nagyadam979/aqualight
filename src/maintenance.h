@@ -87,14 +87,13 @@ class LoginGate {
   bool authenticated_ = false;
 };
 
-enum class Command { Help, Status, OtaCheck, Reboot, Unknown };
+enum class Command { Help, Status, Reboot, Unknown };
 inline Command command(const char *line) {
   while (*line == ' ') ++line;
   std::size_t length = std::strlen(line);
   while (length && line[length - 1] == ' ') --length;
   if (length == 4 && std::memcmp(line, "help", 4) == 0) return Command::Help;
   if (length == 6 && std::memcmp(line, "status", 6) == 0) return Command::Status;
-  if (length == 9 && std::memcmp(line, "ota-check", 9) == 0) return Command::OtaCheck;
   if (length == 6 && std::memcmp(line, "reboot", 6) == 0) return Command::Reboot;
   return Command::Unknown;
 }

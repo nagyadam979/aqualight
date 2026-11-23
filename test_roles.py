@@ -46,7 +46,7 @@ assert re.search(r"void updateNetwork\([^)]*\)\s*\{\s*if\s*\(!MASTER\)\s*return;
 assert re.search(r"if\s*\(MASTER\s*&&\s*wifi\.ssid\[0\]\)\s*startStaAttempt", network_start)
 assert "WiFi.mode(WIFI_STA)" in network_start and "WiFi.setSleep(false)" in network_start
 assert "WiFi.softAP(" not in network_start and "if (MASTER) return !enabled;" in ap_start
-assert "ledota::begin(MASTER && !LED_BLE_ENABLED)" in setup
+assert "ledota::begin()" in setup
 radio_policy = source[source.index("void updateRadioPolicy("):source.index("\nvoid acceptPeerSnapshot(")]
 assert "accessPointPolicy.maintenanceActive(now) ? 0" in radio_policy
 assert "if (next && !ledota::busy() && esp_wifi_set_channel" in radio_policy
@@ -145,9 +145,8 @@ bool clockValid = true;
 int localHour = 12;
 bool readClock(time_t &epoch, tm &local) { epoch = MIN_EPOCH; local.tm_hour = localHour; return clockValid; }
 namespace ledota {
-bool occupied = false, accepted = true; unsigned checks = 0;
+bool occupied = false;
 bool busy() { return occupied; }
-bool requestCheck() { ++checks; return accepted; }
 }
 namespace maintenance { bool pending = false; bool rebootRequested() { return pending; } }
 aqua::SlaveAccessPointPolicy accessPointPolicy;
@@ -171,7 +170,7 @@ void reset() {
   fakeNow = 12345; criticalDepth = 0; clockResult = 0; assignedEpoch = 0; localHour = 12;
   stringReserveOkay = true;
   wifi = {}; WiFi = {}; timeSource.store(TimeSource::None);
-  ledota::occupied = false; ledota::accepted = true; ledota::checks = 0; maintenance::pending = false;
+  ledota::occupied = false; maintenance::pending = false;
   accessPointPolicy = {};
   apStartOkay = true; apActive = false; apStarts = 0;
 }
@@ -398,13 +397,7 @@ int main() {
   }
 
   reset();
-  const auto updateResult = command("/api/update/check", "");
-  assert(updateResult.status == (MASTER ? 202 : 409));
-  assert(ledota::checks == (MASTER ? 1u : 0u));
-  if (MASTER) {
-    ledota::occupied = true; assert(command("/api/update/check", "").status == 409);
-    ledota::occupied = false; WiFi.state = 0; assert(command("/api/update/check", "").status == 503);
-  }
+  assert(command("/api/update/check", "").status == 404); // Removed route is no longer admitted.
   assert(criticalDepth == 0);
   std::printf("PASS roles (%u channels, %s): production mutation admission, NVS atomicity/OFF fallback, boot restoration and AUTO gate, manual guard, channel isolation, WiFi/maintenance ownership, AP/channel policy deadlines and rollover\n", LED_CHANNELS, MASTER ? "master" : "slave");
 }

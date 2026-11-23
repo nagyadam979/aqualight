@@ -351,7 +351,7 @@ void checkRecovery() {
   wifiRecovery.observe(600000,true,false); wifiRecovery.failedAttempt();
   pollWifiRecovery(900000); assert(ESP.restarts==0); // At least two real failed attempts.
   wifiRecovery.failedAttempt(); pollWifiRecovery(900000); assert(ESP.restarts==1);
-  // OTA startup validation, cloud/local flash locks, pending maintenance reboot,
+  // OTA startup validation, local flash lock, pending maintenance reboot,
   // AP clients and unflushed settings all defer an otherwise due restart.
   for(unsigned gate=0;gate<8;++gate) {
     outage();

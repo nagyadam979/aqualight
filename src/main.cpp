@@ -25,7 +25,7 @@
 
 #include "schedule.h"
 #include "wifi_recovery.h"
-#include "cloud_update.h"
+#include "ota_guard.h"
 #include "maintenance.h"
 #include "web_ui.h"
 #include "diagnostics.h"
@@ -846,7 +846,6 @@ String buildState() {
   state += ",\"storageOk\":"; state += storageOk ? "true" : "false";
   state += ",\"savePending\":"; state += settingsDirty ? "true" : "false";
   state += ",\"uptime\":"; state += String(static_cast<unsigned long long>(uptimeMs / 1000));
-  state += ",\"update\":"; state += ledota::stateJson();
   state += ",\"maintenance\":"; state += maintenance::stateJson();
   state += ",\"diagnostics\":"; state += diagnosticsJson();
   state += ",\"configRevision\":"; state += configRevision;
@@ -914,7 +913,6 @@ String maintenanceStatus() {
   }
   if (sensorFrameLength >= 0 && static_cast<size_t>(sensorFrameLength) < sizeof(sensorFrameLine))
     status += sensorFrameLine;
-  status += "\r\nupdate="; status += ledota::stateJson();
   status += "\r\nmaintenance="; status += maintenance::stateJson();
   status += "\r\ndiagnostics="; status += diagnosticsJson();
   return status;
@@ -928,7 +926,7 @@ struct MutationResult {
 uint8_t argumentCount(const char *path) {
   if (!strcmp(path, "/api/mode") || !strcmp(path, "/api/time")) return 1;
   if (!strcmp(path, "/api/manual") || !strcmp(path, "/api/program") || !strcmp(path, "/api/wifi")) return 2;
-  if (!strcmp(path, "/api/update/check") || !strcmp(path, "/api/maintenance/ap")) return 0;
+  if (!strcmp(path, "/api/maintenance/ap")) return 0;
   return 255;
 }
 
@@ -1008,14 +1006,6 @@ MutationResult executeMutation(const char *path, const aqua::HttpRequest &reques
     wifiPending = true;
     wifiRequested = millis();
     ++configRevision;
-  } else if (!strcmp(path, "/api/update/check")) {
-    if (!MASTER) return {409, "A slave frissítéséhez indítsd el a karbantartási hotspotját; ott helyi OTA használható."};
-    if (WiFi.status() != WL_CONNECTED) return {503, "Az internetes frissítéshez csatlakozz Wi-Fi-hálózathoz."};
-    time_t epoch; tm local = {};
-    if (!readClock(epoch, local)) return {503, "Előbb szinkronizáld az órát."};
-    if (ledota::busy() || maintenance::rebootRequested()) return {409, "Frissítés vagy újraindítás már folyamatban van."};
-    if (!ledota::requestCheck()) return {503, "A frissítési keresés most nem indítható."};
-    return {202, ""};
   } else if (!strcmp(path, "/api/maintenance/ap")) {
     if (MASTER) return {409, "A karbantartási hotspotot a slave boardon lehet indítani."};
     accessPointPolicy.force(millis());
@@ -1234,7 +1224,7 @@ void configureRoutes() {
 #endif
   server.on("/api/peer/state", HTTP_GET, sendPeerState);
   server.on("/api/peer/command", HTTP_GET, sendCommandStatus);
-  const char *paths[] = {"/api/mode", "/api/manual", "/api/program", "/api/time", "/api/wifi", "/api/update/check", "/api/maintenance/ap"};
+  const char *paths[] = {"/api/mode", "/api/manual", "/api/program", "/api/time", "/api/wifi", "/api/maintenance/ap"};
   for (const char *path : paths) {
     server.on(path, HTTP_POST, [path] { handleMutation(path, false); });
     const String remote = String("/api/peer/") + (path + 5);
@@ -1619,7 +1609,7 @@ void setup() {
   Serial.printf("[BLE] %s.\n", bleReady ? "ready" : "initialization failed");
 #endif
 #if LED_BLE_ONLY
-  ledota::begin(false);
+  ledota::begin();
 #else
   startNetwork();  // ESP-NOW starts before any router connection can succeed/fail.
   if (!MASTER && LED_BLE_ENABLED) {
@@ -1633,9 +1623,7 @@ void setup() {
     configTzTime(TIMEZONE, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
   }
   configureRoutes();
-  // BLE + Wi-Fi need the cloud firmware worker's permanent 12 KiB stack budget.
-  // Keep boot validation/flash locking and local ArduinoOTA available.
-  ledota::begin(MASTER && !LED_BLE_ENABLED);
+  ledota::begin();  // Boot validation and flash locking for local ArduinoOTA.
   maintenance::begin(apPassword, flushPendingSettings, maintenanceStatus);
 #endif
   previousMillis = millis();
@@ -1685,7 +1673,7 @@ void loop() {
       serverStarted && maintenance::localOtaReady();
 #endif
   const bool healthy = pwmOk && storageOk && transportHealthy && controlTaskHandle && sensorTaskHandle && controlHealthy;
-  ledota::poll(healthy, !settingsDirty && storageOk);
+  ledota::poll(healthy);
 #if !LED_BLE_ONLY
   maintenance::poll();
   if (maintenance::rebootRequested()) maintenance::rebootIfSafe(flushPendingSettings() && !settingsDirty);

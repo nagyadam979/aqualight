@@ -12,11 +12,11 @@ Az új, kétboardos rendszer fejlesztői átadása a [kommunikációs és megval
 
 **Előkészített, nem telepített változás:** GPIO-alapú I²C-buszhelyreállítás; helyi szenzorteszt és ESP32-C3 fordítási egység ellenőrizve. Teljes build és hardveres próba még hátravan. A szenzor- és BLE-hiba nyitott. [Részletek](docs/INCIDENS-2026-11-20.md).
 
-**Aktuális üzemi firmware: terrárium 1.4.10, LED-szalag 1.4.3.** A PWM és az AHT20 külön helyi feladatban fut. Az AUTO mindkét üzemi profilon érvényes idő után az aznapi mentett programot folytatja, újraindítás után is. Idő nélkül 0% a kimenet. A kézi felülbírálás újrainduláskor OFF-ra vált, a fényerőértékek és görbék megmaradnak. A közvetlen BLE-kezelés integrálva van; az óránkénti felhős mérésfeltöltés további fejlesztés. A dokumentum későbbi verziózott részei korábbi kiadásokat is leírnak. [Aktuális egyszerűsített terv](KOMMUNIKACIOS_TERV.md)
+**Aktuális üzemi firmware: terrárium 1.4.10, LED-szalag 1.4.3.** A PWM és az AHT20 külön helyi feladatban fut. Az AUTO mindkét üzemi profilon érvényes idő után az aznapi mentett programot folytatja, újraindítás után is. Idő nélkül 0% a kimenet. A kézi felülbírálás újrainduláskor OFF-ra vált, a fényerőértékek és görbék megmaradnak. A közvetlen BLE-kezelés integrálva van; felhős mérésfeltöltés és felhős firmware-frissítés nem lesz. A dokumentum későbbi verziózott részei korábbi kiadásokat is leírnak. [Aktuális egyszerűsített terv](KOMMUNIKACIOS_TERV.md)
 
 **Előzmény – az 1.3.4 telepítésekor:** 2026. november 19-én az **1.3.4 USB-n felkerült a terráriumra**, az alkalmazáskép visszaellenőrzésével. Előtte teljes flashmentés készült. A partíciós tábla, a beállítások és a mérési tár helye változatlan; az élő API igazolja a mód, a görbék és a kézi értékek megőrzését. A firmware a hibás I²C-átvitel utáni külön címpróbát elhagyja, amely a korábbi változatban a szenzorhibát processzorhibává tehette. A LED-szalagra abban a telepítési lépésben még nem került új firmware. [Ellenőrzési eredmények](docs/TELEPITES-1.3.4.md).
 
-ESP32-C3 SuperMini terráriumvilágítás teljes spektrumú (lila, kék + piros) és hideg fehér LED-szalaggal és AHT20-szenzorral. A teljes webes felület és a világításvezérlés az ESP-n található, külső JavaScript nélkül. Az opcionális, aláírt firmware-frissítés külön Firebase-csatornát használ; a világítás internet és felhő nélkül is működik.
+ESP32-C3 SuperMini terráriumvilágítás teljes spektrumú (lila, kék + piros) és hideg fehér LED-szalaggal és AHT20-szenzorral. A teljes webes felület és a világításvezérlés az ESP-n található, külső JavaScript nélkül. A világítás internet és felhő nélkül működik; a firmware USB-n vagy helyi ArduinoOTA-val frissíthető.
 
 **Az 1.4.10 OTA-val felkerült a terráriumra**, teljes képelfogadással és a beállítások megőrzésével. A hitelesített karbantartási státuszban a nyers szenzorkeret is olvasható; a Macen külön újraszámolt CRC valóban hibás beérkező kereteket igazolt. Az 1.4.7-ből megmaradt a kisebb memóriaigényű társállapot-válasz, az ellenőrzött String-másolás, az USB-s nyers CRC-hibakeret és a kliens nélkül ötmásodperces BLE-adat-visszatöltés. Az első telepítés utáni BLE-keresés továbbra is sikertelen volt; a szenzorhiba és a társállapot hibája is nyitott. A négy foglalt HTTP-session melletti ötödik kérés eldobását az 1.4.10 javítja, élő ellenőrzéssel. A szenzorhiba a régi Wire-időzítések kontrolljával is fennmaradt.
 
@@ -35,7 +35,7 @@ Android Chrome-ban a **Csatlakozás** gomb nyitja az eszközválasztót. A rends
 
 A november 20-i **4. webes kiadás** a védett INFO-ellenőrzés után újra létrehozza az értesítési feliratkozást. A sorban várakozás kerete 20 másodperc, az elindított kérés külön 60 másodpercet kap; lejárt parancsot nem küld újra. Ez külön klienskiadás, nem firmware-frissítés. A Mac-en reprodukált néma válaszhoz ellenőrzött helyreállítási lépést ad; a telefonos és hosszú távú stabilitás még vizsgálandó.
 
-A BLE memóriáját egy kapcsolatra korlátoztuk; a nem használt central/observer szerepek nem futnak. Az automatikus felhős **firmware-kereső** a BLE-s üzemi profilokon nem indul, hogy maradjon memória a kezelésre. Az USB és a helyi ArduinoOTA megmarad. Ez nem a később tervezett mérésfeltöltés.
+A BLE memóriáját egy kapcsolatra korlátoztuk; a nem használt central/observer szerepek nem futnak. Felhős firmware-kereső nincs; az USB és a helyi ArduinoOTA marad.
 
 A hardver USB-n és LAN-on `bleReady` állapotot jelez. A november 19-i sikertelen Mac-es keresés után november 20-án a natív CoreBluetooth-keresés és mindkét vezérlő közvetlen, védett állapotolvasása is sikerült. A gyors telefonos bontás és az éjszakai kiesés oka továbbra is nyitott; a rövid sikeres próbák nem bizonyítanak tartós stabilitást. [Aktuális vizsgálat](docs/INCIDENS-2026-11-20.md) · [Korábbi telepítés](docs/TELEPITES-1.4.0.md).
 
@@ -60,7 +60,7 @@ A kétcsatornás ESP32-C3 önállóan vezérli a terrárium világítását és 
 | Idő | A korábbi kiadás napi programja magyar helyi idő szerint fut. A master NTP-ből, böngészőből vagy saját érvényes idő hiányában a még járó társvezérlőtől kaphat időt. Az 1.3.4 forrásában ezek az időforrások a napi programot is vezérlik. |
 | Klíma | Az AHT20 külön feladatban mér. A főciklus a lezárt tízperces összesítéseket flashbe menti, és a helyi felületen letölthetővé teszi az előzményeket. [A mérési napló részletei](#terrárium-mérési-naplója) |
 | Hálózat és kezelés | A master az otthoni Wi-Fi-n szolgálja ki mindkét panelt. A párosított LED-szalaggal titkosított ESP-NOW kapcsolaton cserél állapotot és parancsokat. Mindkét board önállóan futtatja a mentett programját. A tartalék hotspotot a LED-szalag biztosítja. |
-| Karbantartás | A master USB-n, helyi ArduinoOTA-val vagy aláírt felhős kiadásból frissíthető. Az USB-s állapotlekérdezés és a helyi Telnet diagnosztikát ad. A webfelületről elindítható a társvezérlő karbantartási hotspotja. |
+| Karbantartás | A master USB-n vagy helyi ArduinoOTA-val frissíthető. Az USB-s állapotlekérdezés és a helyi Telnet diagnosztikát ad. A webfelületről elindítható a társvezérlő karbantartási hotspotja. |
 
 Az 1.4.0 üzemi változat együtt használja a BLE-t és a meglévő hálózati szolgáltatásokat. Az alábbi BLE-only leírás a korábbi, külön pilot történeti dokumentációja.
 
@@ -68,7 +68,7 @@ Az 1.4.0 üzemi változat együtt használja a BLE-t és a meglévő hálózati 
 
 Az új pilot a terrárium kétcsatornás boardját közvetlenül Android Chrome-ból vezérli, titkosított BLE-kapcsolattal. A telefonos felület bejelentkezés nélkül megnyitható HTTPS-oldal; címe a helyi, Gitből kizárt `.ble-deployment.json` fájlban található. A felület elkészült és közzé van téve; a hálózati firmware-átvitel megszakadt, a master még 1.3.2-t jelez. A BLE-verzió USB-s feltöltése és a tényleges telefonos próba hátravan. A fordítás önmagában nem bizonyítja az eszközre telepítést.
 
-A pilot csak BLE-t indít: otthoni Wi-Fi, saját hotspot, ESP-NOW, HTTP-kiszolgáló és felhős frissítési worker nem fut. A helyi PWM- és szenzorfeladatok, az NVS-programok és a program szerkesztője megmaradnak. A led-szallag ebben az első próbában még nem BLE-célpont; a két board közös rádiós működését külön kell majd ellenőrizni.
+A pilot csak BLE-t indít: otthoni Wi-Fi, saját hotspot, ESP-NOW, HTTP-kiszolgáló nem fut. A helyi PWM- és szenzorfeladatok, az NVS-programok és a program szerkesztője megmaradnak. A led-szallag ebben az első próbában még nem BLE-célpont; a két board közös rádiós működését külön kell majd ellenőrizni.
 
 Chrome-ban a **Csatlakozás** gomb indítja az eszközválasztást és az Android rendszeres PIN-párosítását. A hatjegyű PIN külön, helyi `.ota-credentials-ble.json` fájlban van, `0600` jogosultsággal; nem kerül a weboldalba, URL-be vagy a gyorsítótárba. A GATT-hozzáférés titkosított, hitelesített, Secure Connections párosítást igényel. Hitelesítés nélkül 45 másodperc után bont; ismételt parancsazonosító nem hajt végre még egyszer módosítást.
 
@@ -110,7 +110,7 @@ A távoli parancs saját azonosítót, boot-sessiont, véges újrapróbálást �
 
 A master helyi API-ja megmarad. A peer API a `/api/peer/` előtagot használja; a távoli POST HTTP 202 és `commandId` választ ad, eredménye a `GET /api/peer/command?id=…` végponton kérdezhető. A `/api/peer/state` a gyorsítótárazott állapothoz `transport` frissességi adatot ad. A Wi-Fi-űrlap a slave hotspotjáról is a master otthoni kapcsolatát állítja.
 
-Frissítés: a master a helyi OTA-t és az aláírt felhős csatornát használja. A slave a saját karbantartási hotspotján helyi ArduinoOTA-val, vagy USB-n frissíthető; firmware-kép ESP-NOW-továbbítás ebben a verzióban nincs. A master kezelőfelületéről a slave hotspotja bekapcsolható.
+Frissítés: a master USB-n vagy helyi OTA-val frissíthető; felhős frissítés nincs. A slave a saját karbantartási hotspotján helyi ArduinoOTA-val, vagy USB-n frissíthető; firmware-kép ESP-NOW-továbbítás ebben a verzióban nincs. A master kezelőfelületéről a slave hotspotja bekapcsolható.
 
 ### Párosítás és fordítás
 
@@ -174,7 +174,7 @@ UI_CHANNELS=1 node test_ui.cjs
 
 Az egycsatornás board vezérlőfelülete egyetlen görbét és egyetlen kézi csúszkát mutat; az API ugyanaz marad (a `cool` mező ezen a boardon mindig 0, a `coolPoints` a `warmPoints` másolata). Saját webcíme `http://led-control-1ch.local/`, a kétcsatornásé `http://led-control.local/`. A Wi-Fi-, mDNS- és ArduinoOTA-eszköznév is ezt a szétválasztást követi.
 
-Az OTA külön csatornát használ: a manifeszt célja `led-control-esp32c3-1ch`, a csatornafájl `channels/stable-1ch.json`, és a kiadási azonosító `1ch-` előtagú. Így a két board firmware-e nem cserélhető fel. Kiadás: `python3 release_firmware.py --board 1ch --firmware .pio/build/aqualight1ch/firmware.bin --release-id 1ch-1.1.0 --version 1.1.0`.
+A két board firmware-e külön célképet kap (`aqualight` és `aqualight1ch`); a helyi OTA-feltöltő a kártya típusát a `--board` kapcsolóval ellenőrzi.
 
 ## Korábbi közös vezérlőoldal – 1.2.x
 
@@ -252,7 +252,6 @@ A `GET /api/state` az aktuális állapotot adja vissza JSON-ként, jelszavak né
 | `/api/manual` | `warm=0..100`, `cool=0..100`; csak az előzőleg `/api/mode` kéréssel bekapcsolt kézi módban állít értéket, egyébként HTTP 409, változtatás nélkül |
 | `/api/program` | `warmPoints=perc,fényerő;perc,fényerő;…` és `coolPoints=perc,fényerő;perc,fényerő;…`; csatornánként 2–16 növekvő, egyedi percérték 0–1439 között |
 | `/api/time` | `epoch=` UTC Unix-másodperc, 2024–2099 között |
-| `/api/update/check` | üres űrlap; internetes Wi-Fi és érvényes óra szükséges, HTTP 202 csak a keresés sorba állítását jelzi |
 | `/api/wifi` | `ssid=`, `password=`; a jelszó üres nyílt hálózatnál, egyébként 8–63 bájt |
 
 A sikeres válasz `{"ok":true}`. Hiba esetén a válasz HTTP-hibakódot és `{"ok":false,"error":"…"}` objektumot tartalmaz. A program mentése atomikus: ha bármelyik csatorna görbéje érvénytelen, egyik aktív görbe sem változik meg. A Wi-Fi-mentés sikere a csatlakozási kísérlet indítását jelzi; a tényleges kapcsolat az állapotból derül ki. A kikapcsolás tárolóhiba esetén is végrehajtódik, bár a mentés hibát jelezhet.
@@ -266,8 +265,6 @@ A `node test_ui.cjs` a tényleges beágyazott JavaScriptet futtatja egyszerű DO
 
 Az alkalmazás verziója a `LED_CONTROL_VERSION` fordítási makró; az aktuális forrásverzió **1.4.10**. Telepítve: terrárium **1.4.10 helyi OTA**, a HTTP- és szenzorhiba élő vizsgálata folyamatban; LED-szalag **1.4.3 helyi OTA**, ismételt OTA-val és újraindulás utáni AUTO-folytatással ellenőrizve. A BLE-only pilot külön regressziós profil, nem a jelenlegi üzemi firmware. [Aktuális telepítési jelentés](docs/TELEPITES-1.4.2.md). Az `update` és `maintenance` állapotmezők jelszó nélkül jelzik a frissítés állapotát. A `min_spiffs.csv` partíciós tábla két `0x1e0000` méretű alkalmazáshelyet használ; az NVS címe/mérete (`0x9000`, `0x5000`) és az `otadata` (`0xe000`, `0x2000`) megmarad. A partíciós tábla egyszeri telepítése USB-n történik, az NVS törlése nélkül. Ezután az OTA csak az inaktív alkalmazáshelyet írja.
 
-**Történeti felhős kiadási eljárás:** a jelenlegi BLE-s üzemi profilokon a felhős firmware-kereső nem indul; helyi ArduinoOTA vagy USB használható. A korábbi webes frissítés gomb külön, nyilvános Firebase-kiadási csatornán keresett új firmware-t. A kiadás aláírt manifesztből és alkalmazásképből áll; az otthoni Wi-Fi adatai az eszközön maradnak, a fordított firmware azonban tartalmazhat helyi hitelesítő adatot, ezért eszközre szabott buildet nem szabad nyilvános firmware-csatornára feltölteni. A kiadási cél a BeeScale által is használt `terrarium1` Firebase-projekt külön `led-control-terrarium1` Hosting-oldala. A kétcsatornás csatorna címe `https://led-control-terrarium1.web.app/channels/stable.json`, az egycsatornásé `https://led-control-terrarium1.web.app/channels/stable-1ch.json`. A meglévő BeeScale-oldal és a CafePlant projekt változatlan. A vezérlő indulás után 60 másodperccel, majd sikeres ellenőrzések után 30 percenként keres kiadást; a webes gombbal korábban is indítható keresés. A hálózati letöltés külön munkaszálon fut. A beállításmentés befejezése előtt nincs szándékos újraindítás; az új felhős kép indulási állapotát a vezérlő ellenőrzi.
-
 2026. november 16-án mindkét boardra helyi, hitelesített ArduinoOTA-val került az **1.2.0** firmware: négyzetes fényerőskálával, 13 bites PWM-mel, mobilos pontmozgatás-kapcsolóval, visszavonással és a régebbi/azonos verziójú felhős képek elleni védelemmel. Újraindulás után mindkét board az új verziót és az új kezelőfelületet szolgálta ki; a mentett programok, üzemmódok és kézi értékek megmaradtak, a PWM-, szenzor- és tárolóállapot rendben volt. Ez a helyi OTA és a szoftveres állapot ellenőrzése; a fényerőgörbe tényleges megítélése a lámpán történik. A felhős csatornák továbbra is az alábbi korábbi kiadásra mutatnak.
 
 Ugyanezen a napon mindkét boardra helyi ArduinoOTA-val felkerült az **1.2.1**: csatornánként kalibrált minimumfény, a **terrárium** és **led-szallag** nevek, a lila teljes spektrumú csatorna helyes felirata, valamint a legfeljebb két újraindítást engedő Wi-Fi-helyreállítás. Az új verziót és a helyes neveket mindkét eszköz kiszolgálja, Wi-Fi-, PWM-, szenzor- és tárolóállapotuk rendben van. A kiesést kiváltó hardveres helyreállítási próbát ez a telepítés nem helyettesíti.
@@ -280,36 +277,7 @@ A felhasználó által jóváhagyott **1.2.3-as, 200 Hz-es próbaverzió** szint
 
 2026. november 17-én a felhasználó visszajelzése alapján a 14 bites próbát felváltotta az **1.2.5** a terráriumon: visszaállt az 1000 Hz-es, 13 bites, 5%-nál bekapcsoló fő-LED-görbe. A helyi OTA után `healthy` állapotot jelzett; a program, üzemmód és kézi értékek megmaradtak, a Wi-Fi-, PWM-, tároló- és szenzorállapot rendben volt.
 
-A választófüles közös felület ellenőrzött felhős kiadásai (2026. november 13., firmware-forrás: `558aab6`):
-
-| Board | Kiadási azonosító | Csatornafájl |
-| --- | --- | --- |
-| Kétcsatornás | `led-control-1.1.0-tabs-558aab6` | `stable.json` |
-| Egycsatornás | `1ch-1.1.0-tabs-558aab6` | `stable-1ch.json` |
-
-Mindkét board a felhőből telepítette a saját kiadását, újraindult, majd az `/api/state` válaszában a megfelelő `update.release_id` mellett `up_to_date` állapotot jelzett. A PWM, a szenzor, a tároló és az óra állapotjelzői rendben voltak; a mentett programok és kézi fényerők megmaradtak. A közös oldalon mindkét board élő felülete betöltődött a saját fülén, és a felhasználó is visszaigazolta a működést. Ez az OTA-telepítést és a webes integrációt igazolja, a PWM-jel elektromos mérését nem helyettesíti.
-
-A kijelzett alkalmazásverzió mindkét kiadásban `1.1.0`; az OTA a futó kép hashét hasonlítja össze a manifeszttel, ezért azonos verziószám mellett is telepíti az eltérő képet. A konkrét felhős kiadást az `update.release_id` azonosítja a következő sikeres felhős ellenőrzés után. **Az 1.2.0-tól** eltérő képet csak szigorúan újabb, számszerű `MAJOR.MINOR.PATCH` verzióval telepít a felhős frissítő. A régebbi vagy azonos verziójú csatorna nem írja felül a helyi OTA-val telepített firmware-t. Az `update.release_id` a csatorna kiadását jelzi; helyi feltöltés után a futó firmware verzióját a `maintenance.version` mutatja.
-
-A privát aláírókulcs dokumentált helye a repositoryn kívüli `~/.config/led-control/ota-signing-key.pem`, `0600` jogosultsággal. A 2026. november 16-i helyi frissítéskor ez a fájl nem áll rendelkezésre ezen a gépen; a felhős kiadáshoz az eredeti kulcs szükséges, a helyi ArduinoOTA az eszköz saját jelszavával használható. A firmware-be és Gitbe csak a `src/ota_public_key.h` nyilvános ellenőrzőkulcsa kerül. A kiadóeszköz OpenSSL 3.2 vagy újabb verziót használ; alapértelmezése dry run, fájlírás és publikálás nélkül.
-
-```sh
-python3 release_firmware.py --firmware .pio/build/aqualight/firmware.bin \
-  --release-id led-control-1.1.0-tabs-558aab6 --version 1.1.0
-python3 release_firmware.py --board 1ch --firmware .pio/build/aqualight1ch/firmware.bin \
-  --release-id 1ch-1.1.0-tabs-558aab6 --version 1.1.0
-python3 release_firmware.py --firmware .pio/build/aqualight/firmware.bin \
-  --release-id led-control-1.1.0-tabs-558aab6 --version 1.1.0 --prepare \
-  --output "$HOME/.local/share/led-control/hosting"
-python3 release_firmware.py --board 1ch --firmware .pio/build/aqualight1ch/firmware.bin \
-  --release-id 1ch-1.1.0-tabs-558aab6 --version 1.1.0 --prepare \
-  --output "$HOME/.local/share/led-control/hosting"
-firebase deploy --project terrarium1 \
-  --config "$HOME/.local/share/led-control/hosting/firebase.json" \
-  --only hosting --non-interactive
-```
-
-A `--prepare` csak a külön, repositoryn kívüli Hosting-kimenetet készíti elő. Mindkét board kiadását ugyanabba a Hosting-kimenetbe készítsd elő, majd egyetlen deployjal publikáld a két csatornát. Kizárólag az utolsó, külön kiadott Firebase-parancs publikál; annak konfigurációja a dedikált `led-control-terrarium1` site-ot nevezi meg. Korábbi kiadások megmaradnak, azonos kiadásazonosító eltérő képpel nem írható felül; új firmware-hez új kiadási azonosítót használj. Már OTA-képes boardnál ehhez nem kell USB: a saját vezérlőpanel **Frissítés és diagnosztika → Frissítés keresése** gombja elindítja a letöltést és a telepítést. Újraindulás után töltsd újra a böngészőoldalt is az új felület betöltéséhez.
+**Felhős frissítés kivéve (2026. november 23.):** a korábbi aláírt, Firebase-os kiadási csatorna, a `release_firmware.py` kiadó és a webes „Frissítés keresése” gomb megszűnt; a firmware-ben nincs hálózati letöltő. Frissítés csak USB-n vagy helyi ArduinoOTA-val lehetséges. A korábbi kiadások a Git előzményeiben maradtak meg. Az OTA utáni rollback-ellenőrzés és a flash-zár a `src/ota_guard.cpp`-ben megmaradt.
 
 Helyi, hitelesített **ArduinoOTA** a masteren `led-control.local:3232`, a slave karbantartási hotspotjára csatlakozva pedig `192.168.4.1:3232` címen érhető el. Jelszava az eszköz saját AP-jelszava; nem kerül API-válaszba vagy Telnet-naplóba. Csak alkalmazásképet tölts fel (`firmware.bin`), ne teljes flashképet vagy fájlrendszerképet. A helyi feltöltő a telepített Arduino **3.3.8** `espota.py` PBKDF2-HMAC-SHA256 hitelesítését használja.
 
@@ -323,7 +291,7 @@ python3 tools/upload_local_ota.py --board 2ch --ip led-control.local \
 
 A helyi OTA-jelszavak a felhasználó kérésére a repository `.ota-credentials.json` rejtett fájljában vannak elmentve, `0600` jogosultsággal, Gitből kizárva. Ez az eszközök saját AP-/OTA-jelszavait tárolja; az otthoni hálózat jelszava továbbra is az eszközök NVS-tárolójában marad.
 
-A helyi és felhős OTA közös zárral védi a flashírást. Helyi feltöltés előtt a függő kézi beállítások mentődnek; mentési hiba esetén a feltöltés megszakad. Sikeres helyi feltöltés után az újraindítás szintén a biztonságos mentési állapotra vár.
+A helyi OTA zárral védi a flashírást. Helyi feltöltés előtt a függő kézi beállítások mentődnek; mentési hiba esetén a feltöltés megszakad. Sikeres helyi feltöltés után az újraindítás szintén a biztonságos mentési állapotra vár.
 
 ## Telnet diagnosztika
 
@@ -333,7 +301,6 @@ A `telnet led-control.local 23` (a slave karbantartási hotspotján `telnet 192.
 | --- | --- |
 | `help` | Engedélyezett parancsok |
 | `status` | Olvasható világítás-, szenzor-, tároló- és frissítési pillanatkép, jelszavak nélkül |
-| `ota-check` | Aláírt felhős frissítés keresésének sorba állítása |
 | `reboot` | Újraindítás a függő beállítások sikeres mentése után |
 
 A parser legfeljebb 96 karakteres sorokat, CRLF/CR-NUL lezárást és alap Telnet IAC-egyeztetést kezel. A bemenet, kimeneti sor és a ciklusonkénti munka korlátozott; nem olvasó kliens nem fogja meg a vezérlést. A `python3 test_maintenance.py` az éles parser/beléptetés kódját ASan/UBSan mellett ellenőrzi; TCP-t, OTA-átvitelt, flashváltást és újraindítást hardveren kell ellenőrizni.

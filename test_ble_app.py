@@ -37,8 +37,8 @@ normal_setup = preprocess(setup, False)
 production_setup = preprocess(setup, False, True)
 production_loop = preprocess(loop, False, True)
 assert "maintenance::begin(" in production_setup, "Local ArduinoOTA must remain available"
-assert "ledota::poll(healthy, !settingsDirty && storageOk)" in production_loop
-for token in ("startNetwork();", "configureRoutes();", "blelink::begin(", "ledota::begin(MASTER && !1)"):
+assert "ledota::poll(healthy)" in production_loop
+for token in ("startNetwork();", "configureRoutes();", "blelink::begin(", "ledota::begin()"):
     assert token in production_setup, f"Coexisting BLE setup missing {token}"
 for token in ("pollBle(now)", "pollMesh(now)", "server.handleClient()", "updateNetwork(now)", "updateRadioPolicy(now)"):
     assert token in production_loop, f"Coexisting BLE loop missing {token}"
@@ -54,20 +54,20 @@ assert "blelink::ready()" in production_usb and "blelink::connected()" in produc
 for token in ("startNetwork(", "configureRoutes(", "WiFi.", "boardlink::", "configTzTime(",
               "maintenance::begin(", "maintenance::poll(", "server.handleClient("):
     assert token not in ble_setup + ble_loop, f"BLE-only runtime must not start {token}"
-assert "blelink::begin(" in ble_setup and "ledota::begin(false)" in ble_setup
+assert "blelink::begin(" in ble_setup and "ledota::begin()" in ble_setup
 assert "pollBle(now)" in ble_loop and "ledota::poll(" in ble_loop
 deferred_save = ble_loop.index("if (settingsDirty")
 assert re.search(r"\bnow\s*=\s*millis\(\)", ble_loop[ble_loop.index("pollBle(now)"):deferred_save]), \
     "Refresh time after BLE mutations before debounce arithmetic can underflow"
 assert "startNetwork();" in normal_setup and "configureRoutes();" in normal_setup
-assert "ledota::begin(MASTER && !0)" in normal_setup and "maintenance::begin(" in normal_setup
+assert "ledota::begin()" in normal_setup and "maintenance::begin(" in normal_setup
 assert ble_setup.index("xTaskCreate(controlWorker") < ble_setup.index("blelink::begin(")
 assert ble_setup.index("xTaskCreate(aqua::sampling::worker") < ble_setup.index("blelink::begin(")
 ble_state = preprocess(region("String buildState()", "\nvoid sendState()"), True)
 ble_usb = preprocess(region("void pollUsbStatus(", "\nvoid setup()"), True)
 assert "WiFi." not in ble_state + ble_usb and "boardlink::counters()" not in ble_usb
 ble_poll = region("void pollBle(", "\n#endif")
-for forbidden_path in ("/api/wifi", "/api/peer/", "/api/update/check"):
+for forbidden_path in ("/api/wifi", "/api/peer/", "/api/update"):
     assert forbidden_path not in ble_poll, f"Unexpected Bluetooth command admission: {forbidden_path}"
 ble_admission = region("bool admittedBleMutation(", "\nvoid pollBle(")
 assert "/api/maintenance/ap" in preprocess(ble_admission, False, True)
@@ -108,7 +108,7 @@ assert ble_poll.index("executeMutation(path->valuestring, *request, TimeSource::
 transport_gate = re.search(r"const bool transportHealthy\s*=\s*([^;]+);", ble_loop).group(1)
 health_gate = re.search(r"const bool healthy\s*=\s*([^;]+);", ble_loop).group(1)
 assert "blelink::ready()" in transport_gate and "bleClientValidated" in transport_gate
-assert "ledota::poll(healthy, !settingsDirty && storageOk)" in ble_loop
+assert "ledota::poll(healthy)" in ble_loop
 
 production = region("bool flatBleEnvelope(", "\nvoid pollBle(")
 CHECKS = r'''
@@ -166,9 +166,9 @@ with tempfile.TemporaryDirectory(prefix="aqualight-ble-app-") as directory:
 
 # Compile the production OTA poll and its actual conditional constants, rather
 # than restating a three-minute deadline in the fixture.
-cloud = (ROOT / "src/cloud_update.cpp").read_text()
-constants = cloud[cloud.index("constexpr uint32_t MIN_VALIDATION_MS"):
-                  cloud.index("constexpr int HTTP_TIMEOUT_MS")]
+guard = (ROOT / "src/ota_guard.cpp").read_text()
+constants = guard[guard.index("constexpr uint32_t MIN_VALIDATION_MS"):
+                  guard.index("SemaphoreHandle_t flashMutex")]
 ota_fixture = r'''
 #include <atomic>
 #include <cassert>
@@ -177,20 +177,12 @@ ota_fixture = r'''
 #include <cstring>
 #include <initializer_list>
 constexpr int ESP_OK = 0;
-bool pendingValidation = true, rollbackFailed = false, configured = false;
+bool pendingValidation = true, rollbackFailed = false;
 uint32_t startedMs = 0, healthySince = 0, nowMs = 0;
-std::atomic<bool> ready{false}, queued{false}, running{false}, bootSelected{false};
-std::atomic<uint32_t> nextCheck{0};
-void *workerTask = nullptr;
 unsigned accepted = 0, rolledBack = 0;
-const char *lastState = "";
 uint32_t millis() { return nowMs; }
-void setState(const char *state, const char * = "", unsigned = 0) { lastState = state; }
 int esp_ota_mark_app_valid_cancel_rollback() { ++accepted; return ESP_OK; }
 int esp_ota_mark_app_invalid_rollback_and_reboot() { ++rolledBack; return -1; }
-struct { void restart() { assert(false); } } ESP;
-void xTaskNotifyGive(void *) { assert(false); }
-bool requestCheck() { assert(false); return false; }
 bool bleReady = true, bleClientValidated = false, serverStarted = true;
 namespace blelink { bool ready() { return bleReady; } }
 namespace maintenance { bool otaReady = true; bool localOtaReady() { return otaReady; } }
@@ -203,14 +195,14 @@ ota_fixture += "bool appHealthy() { const bool transportHealthy = " + transport_
 ota_fixture += "; return " + health_gate + "; }\n"
 ota_fixture += "bool productionHealthy() { const bool transportHealthy = " + production_transport_gate
 ota_fixture += "; return " + health_gate + "; }\n"
-ota_fixture += function(cloud, "void poll(bool applicationHealthy, bool canReboot)")
+ota_fixture += function(guard, "void poll(bool applicationHealthy)")
 ota_fixture += r'''
 void freshBoot() {
   pendingValidation = true; rollbackFailed = false; startedMs = 0;
   healthySince = 0; nowMs = 0; accepted = rolledBack = 0;
   bleReady = true; bleClientValidated = false;
 }
-void at(uint32_t time) { nowMs = time; poll(appHealthy(), false); }
+void at(uint32_t time) { nowMs = time; poll(appHealthy()); }
 int main() {
   static_assert(VALIDATION_DEADLINE_MS == 180000);
   static_assert(normal::VALIDATION_DEADLINE_MS == 60000);
@@ -237,7 +229,7 @@ int main() {
 
   freshBoot(); bleClientValidated = true;
   at(1); at(3001); at(9999); assert(!accepted && pendingValidation);
-  at(10000); assert(accepted == 1 && !pendingValidation && !strcmp(lastState, "healthy"));
+  at(10000); assert(accepted == 1 && !pendingValidation);
   at(180000); assert(accepted == 1 && !rolledBack);
   bleReady = false; bleClientValidated = false;
   at(360000); assert(accepted == 1 && !rolledBack); // Accepted image stays accepted.

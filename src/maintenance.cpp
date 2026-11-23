@@ -8,7 +8,7 @@
 #include <cerrno>
 
 #include "maintenance.h"
-#include "cloud_update.h"
+#include "ota_guard.h"
 
 #ifndef LED_CONTROL_VERSION
 #define LED_CONTROL_VERSION "1.3.2"
@@ -82,7 +82,7 @@ void handleLine(Input input, uint32_t now) {
     if (result == Login::Accepted) {
       const uint8_t localEcho[] = {255, 252, 1};  // WONT ECHO: restore client-side command echo.
       queueBytes(localEcho, sizeof(localEcho));
-      queue("\r\nAuthenticated. Commands: help, status, ota-check, reboot\r\n> ");
+      queue("\r\nAuthenticated. Commands: help, status, reboot\r\n> ");
     } else if (result == Login::Close) {
       authBlocked = true;
       blockedAt = now;
@@ -97,12 +97,10 @@ void handleLine(Input input, uint32_t now) {
   reader.clearLine();
   switch (action) {
     case Command::Help:
-      queue("help      Commands\r\nstatus    Read-only device/update status\r\nota-check Request signed cloud firmware check\r\nreboot    Restart after pending settings are saved\r\n"); break;
+      queue("help      Commands\r\nstatus    Read-only device status\r\nreboot    Restart after pending settings are saved\r\n"); break;
     case Command::Status:
       if (statusCallback) queue(statusCallback());
       queue("\r\n"); break;
-    case Command::OtaCheck:
-      queue(ledota::requestCheck() ? "OTA check queued\r\n" : "ERR OTA check unavailable, busy or offline\r\n"); break;
     case Command::Reboot:
       requestReboot(); queue("Reboot queued; waiting for safe settings storage\r\n"); break;
     default: queue("ERR unknown command; use help\r\n"); break;

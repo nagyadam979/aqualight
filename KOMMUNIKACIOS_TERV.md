@@ -33,10 +33,11 @@ Az 1.3.4 USB-n a terráriumra került, a mentett program és fényerők megőrz�
 **Elsőbbségi nyitott hiba:** a felhasználó napzárás utáni pontosítása szerint a BLE-kapcsolat gyorsan megszakad. A kapcsolat nem tekinthető stabilnak. A következő munkamenet első feladata a megszakadás reprodukálása és javítása; addig a további funkciók fejlesztése hátrébb kerül.
 
 1. **Stabil helyi alap:** napi program, OFF/kézi mód, mérés, USB-állapotlekérdezés. Mindkét profil forduljon, a csatlakoztatott terráriumon legyen ellenőrzött működés.
-2. **Közvetlen telefonos kezelés:** az 1.4.0-ban integrálva, külön két- és egycsatornás oldallal, téves célpont elleni ellenőrzéssel. A terráriumon telepítve, a telefonos működést a felhasználó visszaigazolta; a szalagon az 1.4.3 OTA-n telepítve, ismételt OTA-val ellenőrizve. Egyszerre egy telefonos kapcsolat. A régi automatikus felhős firmware-kereső nem indul; USB/helyi OTA marad.
+2. **Közvetlen telefonos kezelés:** az 1.4.0-ban integrálva, külön két- és egycsatornás oldallal, téves célpont elleni ellenőrzéssel. A terráriumon telepítve, a telefonos működést a felhasználó visszaigazolta; a szalagon az 1.4.3 OTA-n telepítve, ismételt OTA-val ellenőrizve. Egyszerre egy telefonos kapcsolat. A felhős firmware-kereső kikerült a tervből; USB/helyi OTA marad.
 3. **Idő és rövid hálózati szinkron:** az ESP-NOW megtartása, majd a terrárium óránkénti routerkapcsolata. A routercsatorna és a rádiók együttműködése valódi eszközös próba tárgya.
-4. **Mérési előzmények feltöltése:** a meglévő tízperces adatokhoz egyszerű, ismételt küldést elviselő tárolás és grafikon. Ez még nincs megvalósítva.
-5. **Telefonos firmware-frissítés:** későbbi lépés; addig a meglévő USB/helyi OTA használható.
+4. **Mérési előzmények:** a meglévő tízperces adatok hosszabb megőrzése és grafikon. Felhős feltöltés nincs; az adat az eszközön marad, BLE-n vagy helyi HTTP-n olvasható. A mérések BLE-hirdetésben is kiadhatók, így a Mac kapcsolat nélkül naplózhatja őket. Még nincs megvalósítva.
+
+**Kivett tervpontok (2026. november 23., felhasználói döntés):** nincs felhős mérésfeltöltés, nincs felhős firmware-frissítés és nincs telefonos (BLE-s) firmware-frissítés. Firmware-frissítés: USB, helyi ArduinoOTA, a szalagon a BLE-ről indított karbantartási hotspoton át. Az OTA utáni rollback-ellenőrzés és a flash-zár megmarad.
 
 Minden lépés önmagában használható eredményt adjon. A következő funkció ne legyen feltétele az alapvilágítás működésének.
 

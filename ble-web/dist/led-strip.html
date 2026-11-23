@@ -18,7 +18,7 @@
 .modebar{grid-template-columns:1.45fr 1fr}.graphlegend{gap:9px;margin-top:16px}.curvebtn{--curve:var(--warm);display:flex;align-items:center;gap:8px;text-align:left;flex:1;min-width:0;min-height:54px;border:1px solid var(--line);border-radius:12px;padding:8px 10px;background:#0e171d;color:var(--muted);font-size:12px;font-weight:550;line-height:1.3}.curvebtn>span:nth-child(2){min-width:0;overflow-wrap:anywhere}.curvebtn.cool{--curve:var(--cool)}.curvebtn small{display:block;font-size:10px;font-weight:400;margin-top:2px;opacity:.75}.curvebtn[aria-pressed="true"]{border-color:var(--curve);background:color-mix(in srgb,var(--curve) 8%,#101a21);color:var(--text)}.curvebtn .swatch{width:9px;height:9px;border-radius:50%;flex:none}.curvecount{font-size:10px;font-weight:400;margin-left:auto;color:var(--muted);white-space:nowrap}.chart,.chart svg{height:300px;touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-select:none}.chart.moving,.chart.moving svg{touch-action:none}.point-handle{cursor:grab;outline:none}.point-handle:active{cursor:grabbing}.point-handle:focus-visible .point-knob{stroke:#fff;stroke-width:3}.point-handle .point-hit{pointer-events:all}.pointinspector{--curve:var(--warm);display:flex;align-items:center;justify-content:space-between;gap:15px;margin-top:15px;padding:12px 13px;background:#0d171d;border:1px solid var(--line);border-radius:13px}.inspectlabel{display:block;color:var(--curve);font-size:10px}.pointvalue{font-size:15px;font-variant-numeric:tabular-nums;margin-top:2px}.graphhint{color:var(--muted);font-size:11px;line-height:1.6;margin:12px 1px 0}.manualbody{padding:0 17px 18px}.manualbody .sectionhead{margin:0 0 15px;align-items:center}.manualbody .modebtn{font-size:11px;max-width:190px}.manualbody .subtle{font-size:10px;text-align:right}.precision{--curve:var(--warm)}.precision .tablehead,.precision .pointrow{grid-template-columns:105px minmax(0,1fr) 44px;gap:12px}.precision .tablehead span:nth-child(2){color:var(--curve)}.precision .btn{margin-top:5px}.precision .settingsection p{margin-bottom:17px}.precision .pointrow.selected input{border-color:var(--curve)}
 @media(min-width:700px){.chart,.chart svg{height:330px}.curvebtn{padding:10px 14px}.manualbody{padding:0 22px 23px}.precision .tablehead,.precision .pointrow{grid-template-columns:150px minmax(0,1fr) 44px}}@media(max-width:360px){.curvebtn{padding:8px;font-size:11px;gap:6px}.curvecount{font-size:9px}.precision .tablehead,.precision .pointrow{grid-template-columns:100px minmax(0,1fr) 44px;gap:8px}}
 .manualactions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}.manualactions .modebtn{max-width:none;min-height:48px;font-size:11px;line-height:1.4}.manualstatus{min-height:18px;font-size:11px;color:var(--muted);margin:0 0 15px}
-.updateprogress{display:flex;align-items:center;gap:12px;margin:0 0 14px;font-size:11px;color:var(--cool)}.updateprogress progress{width:100%;height:9px;accent-color:var(--cool)}.updatedetail{overflow-wrap:anywhere}.updatedetail.error{color:var(--danger)}.localstatus{display:block;margin-top:3px;color:var(--muted);font-size:10px}.networkinfo code{font-size:11px}
+.localstatus{display:block;margin-top:3px;color:var(--muted);font-size:10px}.networkinfo code{font-size:11px}
 html[data-channels="1"]{--warm:#f3ba72}html[data-channels="1"] .graphlegend,html[data-channels="1"] .channel.cool,html[data-channels="1"] .cooltext{display:none!important}html[data-channels="1"] .channels{grid-template-columns:1fr}
 </style>
 <link rel="manifest" href="./led-strip.webmanifest">
@@ -76,7 +76,7 @@ html[data-channels="1"]{--warm:#f3ba72}html[data-channels="1"] .graphlegend,html
   <details id="diagnostics" class="settings"><summary>Frissítés és diagnosztika<svg viewBox="0 0 20 20" fill="none" stroke-width="1.5"><path d="m5 8 5 5 5-5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><div class="settingsbody">
     <section class="settingsection" id="meshSection"><h3>Vezérlők közötti kapcsolat</h3><dl id="meshData" class="networkinfo" hidden><dt>Szerep</dt><dd id="meshRole">—</dd><dt>Másik vezérlő</dt><dd id="meshLink">—</dd><dt>Utolsó állapot</dt><dd id="meshPeerAge">—</dd><dt>Rádiócsatorna</dt><dd id="meshChannel">—</dd><dt>Közvetlen rádió</dt><dd id="meshReady">—</dd><dt>Elhagyott üzenetek</dt><dd id="meshDropped">—</dd></dl></section>
     <section class="settingsection"><h3>Működési diagnosztika</h3><p id="diagnosticNotice">Diagnosztikai adatok betöltése…</p><dl id="diagnosticData" class="networkinfo" hidden><dt>Szenzor</dt><dd id="diagnosticSensor">—</dd><dt>Első hiba</dt><dd id="diagnosticFirstError">—</dd><dt>Utolsó hiba</dt><dd id="diagnosticLastError">—</dd><dt>Mérések</dt><dd id="diagnosticReads">—</dd><dt>Inicializálás</dt><dd id="diagnosticInits">—</dd><dt>I²C-vonalak</dt><dd id="diagnosticBus">—</dd><dt>I²C-címpróba</dt><dd id="diagnosticProbe">—</dd><dt>Mérési idő</dt><dd id="diagnosticReadTiming">—</dd><dt>Indítási idő</dt><dd id="diagnosticInitTiming">—</dd><dt>LED vezérlés</dt><dd id="diagnosticControl">—</dd><dt>Főciklus</dt><dd id="diagnosticLoop">—</dd><dt>Webkiszolgálás</dt><dd id="diagnosticHttp">—</dd><dt>Szabad memória</dt><dd id="diagnosticHeap">—</dd><dt>Újraindítás oka</dt><dd id="diagnosticReset">—</dd></dl></section>
-    <section class="settingsection" id="firmwareUpdateSection"><h3>Firmware-frissítés</h3><dl class="networkinfo"><dt>Futó verzió</dt><dd id="firmwareVersion">—</dd><dt id="availableVersionLabel" hidden>Elérhető verzió</dt><dd id="availableVersion" hidden>—</dd><dt>Állapot</dt><dd id="updateStatus" aria-live="polite">Frissítési adatok betöltése…</dd><dt>Utolsó ellenőrzés</dt><dd id="lastUpdateCheck">—</dd></dl><div id="updateProgressRow" class="updateprogress" hidden><progress id="updateProgress" max="100" value="0" aria-label="Firmware letöltésének állása"></progress><span id="updatePercent">0%</span></div><p id="updateDetail" class="updatedetail" aria-live="polite" hidden></p><button type="button" class="btn" id="checkUpdate" disabled>Frissítés keresése</button></section>
+    <section class="settingsection" id="firmwareUpdateSection"><h3>Firmware</h3><dl class="networkinfo"><dt>Futó verzió</dt><dd id="firmwareVersion">—</dd></dl><p class="subtle">A firmware USB-n vagy helyi ArduinoOTA-val frissíthető; a szalagnál a karbantartási hotspoton át.</p></section>
     <section class="settingsection" id="localAccessSection"><h3>Helyi elérés</h3><div id="maintenanceApAction" hidden><p>A hotspot 10 percig elérhető, csatlakoztatott kliens mellett tovább működik. Csatlakoztasd a számítógépet ehhez a hálózathoz, majd indíts helyi OTA-frissítést. A jelszó a vezérlő külön megadott hotspotjelszava.</p><button type="button" class="btn" id="startMaintenanceAp" disabled>Karbantartási hotspot indítása</button><dl class="networkinfo"><dt>Hotspot neve</dt><dd id="maintenanceApName">Nem aktív</dd><dt>Hotspot címe</dt><dd id="maintenanceApAddress">—</dd></dl></div><dl class="networkinfo"><dt>LAN OTA</dt><dd><code id="localOtaAddress">led-control.local:3232</code><span id="localOtaStatus" class="localstatus">Állapot nem közölt</span></dd><dt class="localTelnet">Telnet</dt><dd class="localTelnet"><code id="telnetAddress">led-control.local:23</code><span id="telnetStatus" class="localstatus">Állapot nem közölt</span></dd></dl><p class="localTelnet">Mindkét helyi szolgáltatás jelszava a vezérlő saját Wi-Fi-hálózatának jelszava.</p></section>
   </div></details>
   <footer class="footer">terrárium · teljes spektrumú és hideg fehér fény</footer>
@@ -107,17 +107,9 @@ let activeCurve = 'warm', selected = {warm: null, cool: null}, geometry = null;
 let drag = null, tapCandidate = null, lastTap = null, suppressDoubleUntil = 0;
 let writeChain = Promise.resolve(), manualTimer, manualQueued = null, manualSending = false;
 let manualEditing = false, manualGuardUntil = 0, modePending = 0, modeTarget = null, controlRevision = 0;
-let updateCheckPending = false, maintenanceApPending = false, graphMoveEnabled = false;
+let maintenanceApPending = false, graphMoveEnabled = false;
 let bleSessionRevision = 0, bleConnecting = false;
 const undoHistory = []; // At most 40 local edits; never writes to the controller.
-const updateBusyStates = new Set(['checking', 'downloading', 'ready', 'rebooting', 'pending_validation']);
-const updateLabels = {
-  waiting: 'Várakozás a következő ellenőrzésre.', checking: 'Frissítés keresése…',
-  up_to_date: 'A legfrissebb kiadás fut.', downloading: 'Frissítés letöltése…',
-  ready: 'Frissítés előkészítve; újraindításra vár.', rebooting: 'A vezérlő újraindul…',
-  error: 'A frissítés nem sikerült.', pending_validation: 'Új firmware ellenőrzése…',
-  healthy: 'A firmware működését a vezérlő ellenőrizte.'
-};
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const clamp = (value, min = 0, max = 100) => Math.max(min, Math.min(max, Math.round(Number(value) || 0)));
 const hhmm = minute => String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0');
@@ -291,7 +283,6 @@ function updateControls() {
   $('syncClock').disabled = !online;
   $('quickClock').disabled = !online;
   $('saveWifi').disabled = !online || !!(latest && latest.mesh && latest.mesh.role === 'slave' && latest.mesh.peerOnline === false);
-  $('checkUpdate').disabled = !canCheckUpdate();
   $('bleConnect').disabled = !bleMode || !window.AquaBleTransport || !window.AquaBleTransport.supported || bleConnecting || window.AquaBleTransport.connected;
   $('bleDisconnect').disabled = !bleMode || !(window.AquaBleTransport && (window.AquaBleTransport.connected || bleConnecting));
   $('startMaintenanceAp').disabled = !online || maintenanceApPending || !(latest && latest.mesh && latest.mesh.role === 'slave') || (bleMode && !single);
@@ -299,11 +290,6 @@ function updateControls() {
   if (latest) text('modeBadge', modePending ? 'Módváltás…' : modeNames[latest.mode] || 'Ismeretlen mód');
 }
 
-function canCheckUpdate() {
-  const update = latest && latest.update;
-  return !bleMode && online && !(latest && latest.mesh && latest.mesh.role === 'slave') && !updateCheckPending && update && update.configured === true &&
-    !updateBusyStates.has(update.state) && !(latest.maintenance && latest.maintenance.localOtaBusy);
-}
 function renderDiagnostics(state) {
   const data = state.diagnostics;
   const available = !!data && typeof data === 'object';
@@ -352,35 +338,9 @@ function renderDiagnostics(state) {
   text('diagnosticReset', typeof data.resetReason === 'string' && data.resetReason ? data.resetReason : '—');
 }
 function renderUpdate(state) {
-  const update = state.update && typeof state.update === 'object' ? state.update : {};
   const maintenance = state.maintenance && typeof state.maintenance === 'object' ? state.maintenance : {};
-  const version = typeof update.version === 'string' && update.version ? update.version : maintenance.version;
+  const version = maintenance.version;
   text('firmwareVersion', typeof version === 'string' && version ? version : '—');
-  const available = typeof update.available_version === 'string' ? update.available_version : '';
-  $('availableVersionLabel').hidden = !available;
-  $('availableVersion').hidden = !available;
-  text('availableVersion', available || '—');
-  const status = !state.update ? 'Az eszköz nem közölt frissítési állapotot.' : update.configured !== true ?
-    'A felhős frissítés nem érhető el.' : Object.prototype.hasOwnProperty.call(updateLabels, update.state) ? updateLabels[update.state] : 'A frissítési állapot nem ismert.';
-  text('updateStatus', state.mesh && state.mesh.role === 'slave' ? 'Az automatikus internetes frissítés ezen a vezérlőn nem érhető el. Helyi frissítés szükséges.' : updateCheckPending ? 'Ellenőrzés indítása…' : status);
-  let lastCheck = update.last_check === 0 ? 'Még nem történt ellenőrzés' : '—';
-  if (finite(update.last_check) && update.last_check > 0) {
-    const date = new Date(update.last_check * 1000);
-    if (!Number.isNaN(date.getTime())) lastCheck = new Intl.DateTimeFormat('hu-HU', {
-      timeZone: 'Europe/Budapest', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
-    }).format(date);
-  }
-  text('lastUpdateCheck', lastCheck);
-  const showProgress = finite(update.progress) && ['downloading', 'ready', 'rebooting'].includes(update.state);
-  $('updateProgressRow').hidden = !showProgress;
-  $('updateProgress').value = clamp(update.progress);
-  text('updatePercent', clamp(update.progress) + '%');
-  let detail = typeof update.error === 'string' ? update.error : '';
-  if (!detail && update.state === 'ready') detail = 'A beállítások mentése után a vezérlő újraindul.';
-  if (!detail && update.state === 'rebooting') detail = 'Az oldal újrapróbálja a kapcsolatot. A mentetlen fényprogram itt megmarad.';
-  $('updateDetail').hidden = !detail;
-  $('updateDetail').classList.toggle('error', update.state === 'error');
-  text('updateDetail', detail);
   text('localOtaStatus', maintenance.localOtaBusy ? 'Helyi frissítés folyamatban' :
     typeof maintenance.localOtaReady === 'boolean' ? (maintenance.localOtaReady ? 'Elérhető' : 'Nem elérhető') : 'Állapot nem közölt');
   if (peerTarget || bleMode) {
@@ -406,31 +366,6 @@ async function startMaintenanceAp() {
     await refresh(true);
   } catch (error) { notify(error.message, true); }
   finally { maintenanceApPending = false; text('startMaintenanceAp', 'Karbantartási hotspot indítása'); updateControls(); }
-}
-async function checkForUpdate() {
-  if (!canCheckUpdate()) return;
-  updateCheckPending = true;
-  let accepted = false;
-  text('checkUpdate', 'Indítás…');
-  text('updateStatus', 'Ellenőrzés indítása…');
-  updateControls();
-  try {
-    await mutate('/api/update/check', {});
-    accepted = true;
-    notify('A vezérlő sorba állította a frissítés ellenőrzését.');
-    await refresh(true);
-  } catch (error) {
-    notify(error.message, true);
-    text('updateStatus', 'Az ellenőrzés indítása nem sikerült.');
-    text('updateDetail', error.message);
-    $('updateDetail').hidden = false;
-    $('updateDetail').classList.add('error');
-  } finally {
-    updateCheckPending = false;
-    text('checkUpdate', 'Frissítés keresése');
-    if (accepted && latest) renderUpdate(latest);
-    updateControls();
-  }
 }
 
 function setSlider(channel, value) {
@@ -994,7 +929,6 @@ $('preset').addEventListener('click', () => {
 $('settingsShortcut').addEventListener('click', () => { $('settings').open = true; $('settings').scrollIntoView({behavior: 'smooth', block: 'start'}); });
 $('syncClock').addEventListener('click', () => syncClock($('syncClock')));
 $('quickClock').addEventListener('click', () => syncClock($('quickClock')));
-$('checkUpdate').addEventListener('click', checkForUpdate);
 $('startMaintenanceAp').addEventListener('click', startMaintenanceAp);
 $('wifiForm').addEventListener('submit', async event => {
   event.preventDefault();

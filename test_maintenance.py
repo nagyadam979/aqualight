@@ -76,7 +76,7 @@ int main() {
   assert(login.expired(9499)); // Authentication timeout survives millis rollover.
   assert(command("help")==Command::Help);
   assert(command(" status  ")==Command::Status);
-  assert(command("ota-check")==Command::OtaCheck);
+  assert(command("ota-check")==Command::Unknown); // Cloud firmware check was removed.
   assert(command("reboot")==Command::Reboot);
   for(const auto invalid:{"", "reboot now", "reboot;ls", "status && reboot", "OTA-check", "wifi", "password", "sh", "help\nreboot"}) {
     assert(command(invalid)==Command::Unknown);
