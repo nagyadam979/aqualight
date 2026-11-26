@@ -24,7 +24,7 @@ struct Status: Equatable {
     var clockValid: Bool, sensorOk: Bool, pwmOk: Bool, storageOk: Bool
     var mode: String
     var uptimeSec: Int
-    var temperature: Double?, humidity: Double?
+    var temperature: Decimal?, humidity: Decimal?  // Decimal: exact 0.01 steps in the JSON, no 20.719999…
     var warm: Int, cool: Int
     var sensorAgeSec: Int?
     var chipTemperature: Int?  // ESP32-C3 die temperature, whole °C
@@ -40,8 +40,8 @@ struct Status: Equatable {
         var result: [String: Any] = [
             "clockValid": clockValid, "sensorOk": sensorOk, "pwmOk": pwmOk, "storageOk": storageOk,
             "mode": mode, "uptimeSec": uptimeSec, "warm": warm, "cool": cool,
-            "temperature": temperature.map { $0 as Any } ?? NSNull(),
-            "humidity": humidity.map { $0 as Any } ?? NSNull(),
+            "temperature": temperature.map { NSDecimalNumber(decimal: $0) as Any } ?? NSNull(),
+            "humidity": humidity.map { NSDecimalNumber(decimal: $0) as Any } ?? NSNull(),
             "sensorAgeSec": sensorAgeSec.map { $0 as Any } ?? NSNull(),
             "chipTemperature": chipTemperature.map { $0 as Any } ?? NSNull(),
         ]
@@ -64,8 +64,8 @@ func decode(_ data: Data) -> Status? {
         clockValid: flags & 1 != 0, sensorOk: flags & 2 != 0, pwmOk: flags & 4 != 0, storageOk: flags & 8 != 0,
         mode: modes[Int(flags >> 4) & 3],
         uptimeSec: Int(UInt16(p[2]) | UInt16(p[3]) << 8),
-        temperature: t == Int16.min ? nil : Double(t) / 100,
-        humidity: h == 0xFFFF ? nil : Double(h) / 100,
+        temperature: t == Int16.min ? nil : Decimal(Int(t)) / 100,
+        humidity: h == 0xFFFF ? nil : Decimal(Int(h)) / 100,
         warm: Int(p[8]), cool: Int(p[9]),
         sensorAgeSec: p[10] == 255 ? nil : Int(p[10]),
         chipTemperature: p[11] == 255 ? nil : Int(p[11]) - 40)

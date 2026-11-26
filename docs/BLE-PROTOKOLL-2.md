@@ -36,7 +36,7 @@ A régi `passkey` mezőt csak akkor töröld, ha mindkét eszköz már 1.5.0-t f
 
 ## Állapot-hirdetés (broadcast) és Mac-es naplózó
 
-Állapot (2026. november 26.): a forrás és a tesztek készen vannak, a firmware mindhárom profilra lefordul. **Eszközön még nem igazolt**, a Mac-es naplózót valódi hirdetéssel még nem próbáltuk.
+Állapot (2026. november 26.): a terrárium **1.5.0 helyi OTA-val felkerült**, és a hirdetés valódi eszközön igazolt: a Mac-es naplózó látta az `AquaTerrarium` eszközt, a csomag mezői (mód, hőmérséklet, páratartalom, kimenet, jelzők, üzemidő, chiphőmérséklet) megegyeztek az `/api/state` értékeivel. A szalag még 1.4.3, rajta a hirdetés és a 2. protokoll nincs.
 
 A lámpa a scan response-ban, a név mellett 14 bájt gyártói adatot hirdet (`src/ble_broadcast.h`, cég-azonosító `0xFFFF`, 5 másodpercenként frissítve). Kapcsolat, kulcs és Wi-Fi nélkül olvasható:
 
