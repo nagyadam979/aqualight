@@ -32,6 +32,7 @@ FIXTURE = r'''
 #include <string>
 #include <type_traits>
 #include "board_link.h"
+#include "board_policy.h"
 #include "local_sampling.h"
 #include "schedule.h"
 #include "wifi_recovery.h"
@@ -121,6 +122,8 @@ bool online(uint32_t now) { return protocol.online(now); }
 uint32_t ageMs(uint32_t now) { return protocol.ageMs(now); }
 Counters counters() { return protocol.counters(); }
 }
+aqua::StaWindowPolicy staWindow;
+bool staWanted = true;
 namespace maintenance {
 bool otaReady = true, telnetReady = true, localInProgress = false, ownsOtaLock = false, pendingReboot = false;
 }
@@ -248,6 +251,7 @@ def main_test():
             assert parsed_loaded["diagnostics"]["sensor"]["lastEspErr"] == -2147483648
             assert parsed_loaded["network"]["ssid"] == ("\x01" * 32 if channels == 2 else "")
             assert "update" not in parsed_loaded
+            assert parsed_loaded["network"]["windowSec"] == 0
             print(f"PASS {profile}: ESP-NOW state round-trip, {len(default)} B default / {len(loaded)} B loaded")
 
 

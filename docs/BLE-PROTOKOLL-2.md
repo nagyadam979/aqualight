@@ -64,3 +64,19 @@ swiftc -O tools/ble_log.swift -o /tmp/ble_log
 Soronként egy JSON. Új sor készül, ha a mód, a mérés, a kimenet vagy valamelyik jelző változik, 60 másodpercenként (`--every`) életjelként, 30 másodpercnél hosszabb kimaradás után (`gapSec`), és ha az üzemidő visszafelé ugrik (`resetSuspected`, a körbefordulás kizárva). A terminálnak Bluetooth-engedély kell. Egy éjszakai futtatáshoz használj `caffeinate -i`-t, hogy a gép ne aludjon el.
 
 **A beépített hőmérő** a lapka (die) hőmérsékletét adja, nem a levegőét: rádiózás és terhelés közben a levegőnél több fokkal melegebb, pontossága kb. 1–2 °C. Egész fokra kerekítve szerepel a hirdetésben és a naplóban, a `/api/state` `chipTemperature` mezőjében tizedekkel (`null`, ha nem olvasható). Nem helyettesíti az AHT20-at; a lapka melegedésének és a terhelésnek a jelzésére való. A kiolvasás 5 másodpercre gyorsítótárazott, és csak a főciklusból történik.
+
+## Wi-Fi ablak a terráriumon, takarékos rádió
+
+Állapot (2026. november 26.): a forrás és a tesztek készen vannak, **a terráriumra még nincs feltöltve**.
+
+A terrárium már nem tart folyamatos router-kapcsolatot, mert ez melegítette a boardot (a Wi-Fi modem-alvás ki volt kapcsolva). A router-kapcsolat csak ablakokban él (`StaWindowPolicy`, `src/board_policy.h`):
+- **indulás után 10 percig** (ekkor jut NTP-hez, és ekkor érhető el a webfelület, a helyi OTA és a telnet),
+- **a telefonos oldal „Karbantartási ablak indítása” gombjára** 10 percre (ugyanaz a `POST /api/maintenance/ap`, mint a szalagnál, de a terráriumon nem hotspotot, hanem Wi-Fi ablakot nyit); aktív feltöltés mellett tovább nyitva marad,
+- **ha nincs érvényes óra**, addig, amíg az NTP vagy a telefon be nem állítja,
+- **naponta egyszer** legfeljebb 3 percre az óra újraszinkronizálásához (ha nem sikerül, egy óra múlva újra).
+
+Közben az ESP-NOW (szalag) és a BLE változatlanul működik, a világítást ez nem érinti. A szándékos Wi-Fi-szünet nem számít kimaradásnak: nincs helyreállító újraindítás, és a szalag nem nyitja meg a tartalék hotspotját (a master ilyenkor „hálózat rendben”-nek jelenti magát, ha van beállított Wi-Fi).
+
+Egyéb rádiós/hő csökkentés: a CPU 80 MHz-en jár (korábban 160), a BLE-hirdetés kb. másodpercenként történik (korábban a NimBLE alapértelmezett 30–60 ms-e), és a hirdetés csak a változatlan, 5 másodpercenkénti csomagot frissíti.
+
+**Amit ez nem szüntet meg:** az ESP-NOW miatt a rádió vevője folyamatosan figyel. Ennek csökkentése (ébrenléti ablakok) a protokoll átszervezését igényli, külön terv és mérés kell hozzá.

@@ -59,7 +59,8 @@ for end in range(master_block_start, len(setup)):
         depth -= 1
         if not depth:
             break
-assert "configTzTime" in setup[master_block_start:end] and source.count("configTzTime(") == 1
+assert "configTzTime" in setup[master_block_start:end] and source.count("configTzTime(") == 2  # Boot, and again whenever a Wi-Fi window opens.
+assert "staWindow.begin(millis())" in setup[master_block_start:end]
 
 STUBS = r'''
 #include <cassert>
@@ -149,6 +150,7 @@ bool occupied = false;
 bool busy() { return occupied; }
 }
 namespace maintenance { bool pending = false; bool rebootRequested() { return pending; } }
+aqua::StaWindowPolicy staWindow;
 aqua::SlaveAccessPointPolicy accessPointPolicy;
 bool apStartOkay = true, apActive = false;
 unsigned apStarts = 0;
@@ -170,7 +172,7 @@ void reset() {
   fakeNow = 12345; criticalDepth = 0; clockResult = 0; assignedEpoch = 0; localHour = 12;
   stringReserveOkay = true;
   wifi = {}; WiFi = {}; timeSource.store(TimeSource::None);
-  ledota::occupied = false; maintenance::pending = false;
+  ledota::occupied = false; maintenance::pending = false; staWindow = {};
   accessPointPolicy = {};
   apStartOkay = true; apActive = false; apStarts = 0;
 }
@@ -381,10 +383,19 @@ int main() {
 
   reset();
   const auto maintenanceResult = command("/api/maintenance/ap", "", "1", "application/x-www-form-urlencoded", TimeSource::Ble);
-  assert(maintenanceResult.status == (MASTER ? 409 : 200));
+  assert(maintenanceResult.status == (MASTER ? 409 : 200));  // The gateway needs a configured Wi-Fi for its window.
   assert(accessPointPolicy.desired(fakeNow, true, true, 0) == !MASTER);
   assert(apStarts == (MASTER ? 0u : 1u) && apActive == !MASTER);
   assert(preferences.settingsWrites == 0 && preferences.wifiWrites == 0);
+  if (MASTER) {
+    // With a Wi-Fi configured the same route opens a ten-minute Wi-Fi window, never a hotspot.
+    std::strcpy(wifi.ssid, "network");
+    assert(staWindow.maintenanceRemainingSeconds(fakeNow) == 0);
+    const auto window = command("/api/maintenance/ap", "", "1", "application/x-www-form-urlencoded", TimeSource::Ble);
+    assert(window.status == 200 && staWindow.maintenanceRemainingSeconds(fakeNow) == 600);
+    assert(apStarts == 0 && !apActive && preferences.settingsWrites == 0 && preferences.wifiWrites == 0);
+    wifi = {};
+  }
   if (!MASTER) {
     assert(accessPointPolicy.desired(fakeNow + 599999, true, true, 0));
     assert(accessPointPolicy.desired(fakeNow + 600000, true, true, 1));

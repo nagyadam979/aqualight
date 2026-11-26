@@ -173,6 +173,7 @@ class NimBLEAdvertising {public:bool started=false,startOkay=true;unsigned start
  unsigned advertisementCalls=0,scanResponseCalls=0;bool advertisementOkay=true,scanResponseOkay=true;
  NimBLEAdvertisementData advertisement,scanResponse;void(*afterScanResponse)()=nullptr;
  bool isAdvertising()const{return started;}
+ uint16_t minInterval=0,maxInterval=0;void setMinInterval(uint16_t v){minInterval=v;}void setMaxInterval(uint16_t v){maxInterval=v;}
  void enableScanResponse(bool b){assert(b);}bool addServiceUUID(const char*){return true;}
  bool setName(const char*){return true;}
  bool setAdvertisementData(const NimBLEAdvertisementData&d){++advertisementCalls;if(!advertisementOkay)return false;advertisement=d;return true;}
@@ -244,6 +245,7 @@ int main(){
  assert(begin(c)&&ready()&&!connected()&&queue->cap==4);
  assert(!NimBLEDevice::bonding&&!NimBLEDevice::mitm&&!NimBLEDevice::sc&&!ble_hs_cfg.sm_sc_only&&NimBLEDevice::passkey==0); // No OS pairing requested.
  assert(NimBLEDevice::adv.started);
+ assert(NimBLEDevice::adv.minInterval==1600&&NimBLEDevice::adv.maxInterval==2000); // ~1 s, not the 30-60 ms default.
  auto*s=NimBLEDevice::server;auto*rx=s->service->chars[0];auto*tx=s->service->chars[1];auto*info=s->service->chars[2];
  assert(rx->properties==NIMBLE_PROPERTY::WRITE);
  assert(tx->properties==(NIMBLE_PROPERTY::READ|NIMBLE_PROPERTY::NOTIFY)&&tx->value.empty());

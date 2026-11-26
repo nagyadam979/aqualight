@@ -89,7 +89,7 @@ html[data-channels="1"]{--warm:#f3ba72}html[data-channels="1"] .graphlegend,html
     <section class="settingsection" id="meshSection"><h3>Vezérlők közötti kapcsolat</h3><dl id="meshData" class="networkinfo" hidden><dt>Szerep</dt><dd id="meshRole">—</dd><dt>Másik vezérlő</dt><dd id="meshLink">—</dd><dt>Utolsó állapot</dt><dd id="meshPeerAge">—</dd><dt>Rádiócsatorna</dt><dd id="meshChannel">—</dd><dt>Közvetlen rádió</dt><dd id="meshReady">—</dd><dt>Elhagyott üzenetek</dt><dd id="meshDropped">—</dd></dl></section>
     <section class="settingsection"><h3>Működési diagnosztika</h3><p id="diagnosticNotice">Diagnosztikai adatok betöltése…</p><dl id="diagnosticData" class="networkinfo" hidden><dt>Szenzor</dt><dd id="diagnosticSensor">—</dd><dt>Lapka hőmérséklete</dt><dd id="diagnosticChip">—</dd><dt>Első hiba</dt><dd id="diagnosticFirstError">—</dd><dt>Utolsó hiba</dt><dd id="diagnosticLastError">—</dd><dt>Mérések</dt><dd id="diagnosticReads">—</dd><dt>Inicializálás</dt><dd id="diagnosticInits">—</dd><dt>I²C-vonalak</dt><dd id="diagnosticBus">—</dd><dt>I²C-címpróba</dt><dd id="diagnosticProbe">—</dd><dt>Mérési idő</dt><dd id="diagnosticReadTiming">—</dd><dt>Indítási idő</dt><dd id="diagnosticInitTiming">—</dd><dt>LED vezérlés</dt><dd id="diagnosticControl">—</dd><dt>Főciklus</dt><dd id="diagnosticLoop">—</dd><dt>Webkiszolgálás</dt><dd id="diagnosticHttp">—</dd><dt>Szabad memória</dt><dd id="diagnosticHeap">—</dd><dt>Újraindítás oka</dt><dd id="diagnosticReset">—</dd></dl></section>
     <section class="settingsection" id="firmwareUpdateSection"><h3>Firmware</h3><dl class="networkinfo"><dt>Futó verzió</dt><dd id="firmwareVersion">—</dd></dl><p class="subtle">A firmware USB-n vagy helyi ArduinoOTA-val frissíthető; a szalagnál a karbantartási hotspoton át.</p></section>
-    <section class="settingsection" id="localAccessSection"><h3>Helyi elérés</h3><div id="maintenanceApAction" hidden><p>A hotspot 10 percig elérhető, csatlakoztatott kliens mellett tovább működik. Csatlakoztasd a számítógépet ehhez a hálózathoz, majd indíts helyi OTA-frissítést. A jelszó a vezérlő külön megadott hotspotjelszava.</p><button type="button" class="btn" id="startMaintenanceAp" disabled>Karbantartási hotspot indítása</button><dl class="networkinfo"><dt>Hotspot neve</dt><dd id="maintenanceApName">Nem aktív</dd><dt>Hotspot címe</dt><dd id="maintenanceApAddress">—</dd></dl></div><dl class="networkinfo"><dt>LAN OTA</dt><dd><code id="localOtaAddress">)AQUAHTML" LED_HOSTNAME R"AQUAHTML(.local:3232</code><span id="localOtaStatus" class="localstatus">Állapot nem közölt</span></dd><dt class="localTelnet">Telnet</dt><dd class="localTelnet"><code id="telnetAddress">)AQUAHTML" LED_HOSTNAME R"AQUAHTML(.local:23</code><span id="telnetStatus" class="localstatus">Állapot nem közölt</span></dd></dl><p class="localTelnet">Mindkét helyi szolgáltatás jelszava a vezérlő saját Wi-Fi-hálózatának jelszava.</p></section>
+    <section class="settingsection" id="localAccessSection"><h3>Helyi elérés</h3><div id="maintenanceApAction" hidden><p id="maintenanceApText">A hotspot 10 percig elérhető, csatlakoztatott kliens mellett tovább működik. Csatlakoztasd a számítógépet ehhez a hálózathoz, majd indíts helyi OTA-frissítést. A jelszó a vezérlő külön megadott hotspotjelszava.</p><button type="button" class="btn" id="startMaintenanceAp" disabled>Karbantartási hotspot indítása</button><dl class="networkinfo"><dt id="maintenanceApNameLabel">Hotspot neve</dt><dd id="maintenanceApName">Nem aktív</dd><dt id="maintenanceApAddressLabel">Hotspot címe</dt><dd id="maintenanceApAddress">—</dd></dl></div><dl class="networkinfo"><dt>LAN OTA</dt><dd><code id="localOtaAddress">)AQUAHTML" LED_HOSTNAME R"AQUAHTML(.local:3232</code><span id="localOtaStatus" class="localstatus">Állapot nem közölt</span></dd><dt class="localTelnet">Telnet</dt><dd class="localTelnet"><code id="telnetAddress">)AQUAHTML" LED_HOSTNAME R"AQUAHTML(.local:23</code><span id="telnetStatus" class="localstatus">Állapot nem közölt</span></dd></dl><p class="localTelnet">Mindkét helyi szolgáltatás jelszava a vezérlő saját Wi-Fi-hálózatának jelszava.</p></section>
   </div></details>
   <footer class="footer">terrárium · teljes spektrumú és hideg fehér fény</footer>
 </main>
@@ -297,7 +297,7 @@ function updateControls() {
   $('saveWifi').disabled = !online || !!(latest && latest.mesh && latest.mesh.role === 'slave' && latest.mesh.peerOnline === false);
   $('bleConnect').disabled = !bleMode || !window.AquaBleTransport || !window.AquaBleTransport.supported || bleConnecting || window.AquaBleTransport.connected;
   $('bleDisconnect').disabled = !bleMode || !(window.AquaBleTransport && (window.AquaBleTransport.connected || bleConnecting));
-  $('startMaintenanceAp').disabled = !online || maintenanceApPending || !(latest && latest.mesh && latest.mesh.role === 'slave') || (bleMode && !single);
+  $('startMaintenanceAp').disabled = !online || maintenanceApPending || maintenanceKind(latest) === '';
   $('removeSelected').disabled = !!drag || !selectedPoint() || draft[activeCurve].length <= 2;
   if (latest) text('modeBadge', modePending ? 'Módváltás…' : modeNames[latest.mode] || 'Ismeretlen mód');
 }
@@ -351,6 +351,14 @@ function renderDiagnostics(state) {
   text('diagnosticHeap', count(data.freeHeap) + ' B · minimum: ' + count(data.minFreeHeap) + ' B · legnagyobb blokk: ' + count(data.largestFreeBlock) + ' B');
   text('diagnosticReset', typeof data.resetReason === 'string' && data.resetReason ? data.resetReason : '—');
 }
+// 'hotspot': the single-channel strip opens its own hotspot. 'window': the terrarium
+// (gateway) joins the home Wi-Fi for ten minutes. Empty: not offered on this page.
+function maintenanceKind(state) {
+  const role = state && state.mesh && state.mesh.role;
+  if (role === 'master') return bleMode && !single ? 'window' : '';
+  return role === 'slave' && (!bleMode || single) ? 'hotspot' : '';
+}
+const maintenanceWindowText = 'A terrárium 10 percre csatlakozik az otthoni Wi-Fi-hez: ekkor elérhető a webfelület, a helyi OTA és a Telnet. Aktív feltöltés mellett tovább nyitva marad. A világítást és a Bluetooth-kapcsolatot ez nem érinti; a rádió egyébként takarékos üzemben jár.';
 function renderUpdate(state) {
   const maintenance = state.maintenance && typeof state.maintenance === 'object' ? state.maintenance : {};
   const version = maintenance.version;
@@ -362,24 +370,34 @@ function renderUpdate(state) {
     text('localOtaAddress', hostname + '.local:3232');
     text('telnetAddress', hostname + '.local:23');
   }
-  const maintenanceTarget = state.mesh && state.mesh.role === 'slave' && (!bleMode || single);
+  const kind = maintenanceKind(state), maintenanceTarget = kind !== '';
   $('maintenanceApAction').hidden = !maintenanceTarget;
   if (bleMode) $('localAccessSection').hidden = !maintenanceTarget;
   const network = state.network || {};
-  text('maintenanceApName', network.apActive ? (network.apSsid || 'Elérhető') : 'Nem aktív');
-  text('maintenanceApAddress', network.apActive && network.apIp ? network.apIp : '—');
+  if (kind === 'window') {
+    text('maintenanceApText', maintenanceWindowText);
+    text('maintenanceApNameLabel', 'Wi-Fi ablak'); text('maintenanceApAddressLabel', 'Cím a hálózaton');
+    text('maintenanceApName', finite(network.windowSec) && network.windowSec > 0 ? 'Nyitva · még ' + Math.ceil(network.windowSec / 60) + ' perc' : 'Zárva');
+    text('maintenanceApAddress', network.connected && network.ip ? network.ip : '—');
+  } else {
+    text('maintenanceApNameLabel', 'Hotspot neve'); text('maintenanceApAddressLabel', 'Hotspot címe');
+    text('maintenanceApName', network.apActive ? (network.apSsid || 'Elérhető') : 'Nem aktív');
+    text('maintenanceApAddress', network.apActive && network.apIp ? network.apIp : '—');
+  }
+  if (!maintenanceApPending) text('startMaintenanceAp', kind === 'window' ? 'Karbantartási ablak indítása' : 'Karbantartási hotspot indítása');
   text('telnetStatus', typeof maintenance.telnetReady === 'boolean' ? (maintenance.telnetReady ? 'Elérhető' : 'Nem elérhető') : 'Állapot nem közölt');
 }
 async function startMaintenanceAp() {
-  if (!online || maintenanceApPending || !(latest && latest.mesh && latest.mesh.role === 'slave') || (bleMode && !single)) return;
+  if (!online || maintenanceApPending || maintenanceKind(latest) === '') return;
+  const kind = maintenanceKind(latest);
   maintenanceApPending = true;
-  text('startMaintenanceAp', 'Hotspot indítása…'); updateControls();
+  text('startMaintenanceAp', kind === 'window' ? 'Ablak megnyitása…' : 'Hotspot indítása…'); updateControls();
   try {
     await mutate('/api/maintenance/ap', {});
-    notify('A vezérlő visszaigazolta a karbantartási hotspot indítását. Aktív használat nélkül 10 percig marad elérhető.');
+    notify(kind === 'window' ? 'A terrárium visszaigazolta: a Wi-Fi ablak 10 percre nyitva.' : 'A vezérlő visszaigazolta a karbantartási hotspot indítását. Aktív használat nélkül 10 percig marad elérhető.');
     await refresh(true);
   } catch (error) { notify(error.message, true); }
-  finally { maintenanceApPending = false; text('startMaintenanceAp', 'Karbantartási hotspot indítása'); updateControls(); }
+  finally { maintenanceApPending = false; text('startMaintenanceAp', kind === 'window' ? 'Karbantartási ablak indítása' : 'Karbantartási hotspot indítása'); updateControls(); }
 }
 
 function setSlider(channel, value) {

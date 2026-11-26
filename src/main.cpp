@@ -167,6 +167,10 @@ bool recoveryWriteAttempted = false;
 uint32_t recoveryLastWrite = 0;
 RTC_NOINIT_ATTR uint32_t wifiRecoveryClockMarker;
 aqua::SlaveAccessPointPolicy accessPointPolicy;
+// Gateway only: the router connection is kept up in windows, not all day.
+aqua::StaWindowPolicy staWindow;
+bool staWanted = true;                 // Boot window is open.
+std::atomic<uint32_t> ntpSyncedAt{0};  // millis() of the last NTP sync; set from the SNTP task.
 aqua::ChannelSearchPolicy channelSearchPolicy;
 aqua::MaintenanceButtonPolicy maintenanceButtonPolicy;
 bool masterNetworkConnected = false;
@@ -557,7 +561,24 @@ void startNetwork() {
 void updateNetwork(uint32_t now) {
   if (!MASTER) return;
   const bool connected = WiFi.status() == WL_CONNECTED;
-  wifiRecovery.observe(now, wifi.ssid[0] && !wifiPending, connected);
+  time_t epoch; tm local = {};
+  const bool wanted = wifi.ssid[0] &&
+      (wifiPending || staWindow.wanted(now, readClock(epoch, local), ledota::busy(), ntpSyncedAt.load()));
+  if (wanted && !staWanted) {
+    // Window opens: connect at once, and ask NTP again now instead of at its own pace.
+    staRetryDelay = 0; staNextRetryDelay = STA_RETRY_MIN_MS; staAttemptActive = false;
+    configTzTime(TIMEZONE, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
+    Serial.println("[NET] Wi-Fi window opened.");
+  }
+  if (!wanted && staWanted) Serial.println("[NET] Wi-Fi window closed; ESP-NOW and BLE stay up.");
+  staWanted = wanted;
+  // An intentional pause is not an outage: no retry counting, no recovery restart.
+  wifiRecovery.observe(now, wifi.ssid[0] && !wifiPending && wanted, connected);
+  if (!wanted) {
+    if (connected || staAttemptActive) { WiFi.disconnectAsync(false, false); staAttemptActive = false; }
+    wasConnected = false;
+    return;
+  }
   if (wifiPending && aqua::due(now, wifiRequested, 300)) {
     if (!staConfigDisconnecting) {
       WiFi.disconnectAsync(false, false);
@@ -772,7 +793,7 @@ String meshJson() {
   text += ",\"peerOnline\":"; text += boardlink::online(now) ? "true" : "false";
   text += ",\"peerAgeSec\":"; text += age == UINT32_MAX ? "null" : String(age / 1000);
   text += ",\"channel\":"; text += radioChannel;
-  text += ",\"masterNetworkConnected\":"; text += (MASTER ? WiFi.status() == WL_CONNECTED : masterNetworkConnected) ? "true" : "false";
+  text += ",\"masterNetworkConnected\":"; text += (MASTER ? (WiFi.status() == WL_CONNECTED || (wifi.ssid[0] && !staWanted)) : masterNetworkConnected) ? "true" : "false";
   text += ",\"rxDropped\":"; text += counts.rxQueueDrops;
   text += ",\"txFailed\":"; text += counts.txMacFailed;
   text += ",\"stateErrors\":"; text += peerStateErrors;
@@ -845,6 +866,7 @@ String buildState() {
   const uint32_t retryElapsed = static_cast<uint32_t>(millis() - lastWifiAttempt);
   state += ",\"retryInSec\":"; state += (!connected && !staAttemptActive && !wifiPending && retryElapsed < staRetryDelay)
       ? (staRetryDelay - retryElapsed + 999) / 1000 : 0;
+  state += ",\"windowSec\":"; state += MASTER ? staWindow.maintenanceRemainingSeconds(millis()) : 0;
   state += ",\"lastDisconnectReason\":"; state += lastStaReason.load();
   state += ",\"lastDisconnectRssi\":"; state += lastStaRssi.load();
   state += ",\"recoveryRestartsUsed\":"; state += wifiRecovery.used();
@@ -1020,7 +1042,12 @@ MutationResult executeMutation(const char *path, const aqua::HttpRequest &reques
     wifiRequested = millis();
     ++configRevision;
   } else if (!strcmp(path, "/api/maintenance/ap")) {
-    if (MASTER) return {409, "A karbantartási hotspotot a slave boardon lehet indítani."};
+    if (MASTER) {
+      // On the gateway this opens the Wi-Fi window (web page, LAN OTA, telnet) for 10 minutes.
+      if (!wifi.ssid[0]) return {409, "Előbb add meg az otthoni Wi-Fi-t."};
+      staWindow.openMaintenance(millis());
+      return {200, ""};
+    }
     accessPointPolicy.force(millis());
     if (!setAccessPoint(true)) return {503, "A karbantartási hotspot nem indítható."};
     ++configRevision;
@@ -1607,6 +1634,8 @@ void pollUsbStatus(uint32_t now) {
 }
 
 void setup() {
+  // The lamp needs far less than 160 MHz; Wi-Fi and BLE still run at 80 MHz.
+  setCpuFrequencyMhz(80);
   const uint32_t recoveryMarker = wifiRecoveryClockMarker;
   wifiRecoveryClockMarker = 0;
   pwmOk = startPwm();
@@ -1658,7 +1687,12 @@ void setup() {
     setAccessPoint(true);
   }
   if (MASTER) {
-    sntp_set_time_sync_notification_cb([](timeval *) { setClockSource(TimeSource::Ntp); });
+    staWindow.begin(millis());
+    sntp_set_time_sync_notification_cb([](timeval *) {
+      setClockSource(TimeSource::Ntp);
+      const uint32_t at = millis();
+      ntpSyncedAt.store(at ? at : 1);
+    });
     configTzTime(TIMEZONE, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
   }
   configureRoutes();

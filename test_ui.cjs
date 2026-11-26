@@ -525,7 +525,10 @@ async function bleModeUiTest() {
         if (this.holdTime) await new Promise(resolve => { this.releaseTime = resolve; });
         this.data.timeSource = 'ble'; this.data.clockValid = true;
       }
-      if (route === '/api/maintenance/ap') { this.data.network = {...this.data.network, apActive: true, apSsid: 'AquaLight-strip', apIp: '192.168.4.1'}; this.data.maintenance.localOtaReady = true; }
+      if (route === '/api/maintenance/ap') {
+        if (this.data.mesh.role === 'master') this.data.network = {...this.data.network, windowSec: 600}; // Gateway: Wi-Fi window, no hotspot.
+        else { this.data.network = {...this.data.network, apActive: true, apSsid: 'AquaLight-strip', apIp: '192.168.4.1'}; this.data.maintenance.localOtaReady = true; }
+      }
       if (route === '/api/mode') this.data.mode = body.mode;
       if (route === '/api/program') for (const channel of ['warm', 'cool']) this.data.schedule[channel] = body[channel + 'Points'].split(';').map(point => {
         const [minute, level] = point.split(',').map(Number); return {minute, level};
@@ -553,11 +556,20 @@ async function bleModeUiTest() {
   assert.equal(view.nodes.get('bleKeyInput').value, ''); assert.match(view.nodes.get('bleKeyStatus').textContent, /elmentve/);
   await view.run('connectBle()');
   assert.equal(adapter.connects, 1); assert.equal(view.run('online'), true);
-  assert.equal(view.nodes.get('localAccessSection').hidden, true);
-  assert.equal(view.nodes.get('maintenanceApAction').hidden, true);
-  assert.equal(view.nodes.get('startMaintenanceAp').disabled, true);
+  // The terrarium (gateway) offers a Wi-Fi window instead of a hotspot.
+  assert.equal(view.nodes.get('localAccessSection').hidden, false);
+  assert.equal(view.nodes.get('maintenanceApAction').hidden, false);
+  assert.equal(view.nodes.get('startMaintenanceAp').disabled, false);
+  assert.equal(view.nodes.get('startMaintenanceAp').textContent, 'Karbantartási ablak indítása');
+  assert.match(view.nodes.get('maintenanceApText').textContent, /10 percre csatlakozik az otthoni Wi-Fi/);
+  assert.equal(view.nodes.get('maintenanceApNameLabel').textContent, 'Wi-Fi ablak');
+  assert.equal(view.nodes.get('maintenanceApName').textContent, 'Zárva');
   await view.run('startMaintenanceAp()');
-  assert.equal(adapter.calls.filter(call => call.route === '/api/maintenance/ap').length, 0);
+  assert.equal(adapter.calls.filter(call => call.route === '/api/maintenance/ap').length, 1);
+  assert.match(view.nodes.get('toast').textContent, /Wi-Fi ablak 10 percre nyitva/);
+  assert.equal(view.nodes.get('maintenanceApName').textContent, 'Nyitva · még 10 perc');
+  assert.equal(view.nodes.get('startMaintenanceAp').textContent, 'Karbantartási ablak indítása');
+  assert.equal(view.nodes.get('maintenanceApAction').hidden, false);
   assert.equal(view.nodes.get('bleConnect').disabled, true); assert.equal(view.nodes.get('bleDisconnect').disabled, false);
   assert.match(view.nodes.get('bleStatus').textContent, /órát a telefon idejére állítottuk/);
   assert.match(view.nodes.get('timeInfo').textContent, /Bluetoothon, a telefon idejéről/);

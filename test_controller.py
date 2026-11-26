@@ -241,6 +241,7 @@ NETWORK_STUBS = r'''
 #include <ctime>
 #include "schedule.h"
 #include "wifi_recovery.h"
+#include "board_policy.h"
 namespace network_test {
 constexpr bool MASTER=true;
 enum wifi_power_t { WIFI_POWER_8_5dBm=34 };
@@ -293,11 +294,15 @@ namespace ledota {
   bool lock=false,allowed=true;
   bool tryLock() { if(lock || !allowed) return false; lock=true; return true; }
   void unlock() { assert(lock); lock=false; }
+  bool busy() { return lock; }
 }
 namespace maintenance { bool requested=false; bool rebootRequested() { return requested; } }
 bool flushOkay=true,clockValid=true;
 bool flushPendingSettings() { if(flushOkay) settingsDirty=false; return flushOkay; }
 bool readClock(time_t &epoch,tm &) { epoch=1794860000; return clockValid; }
+aqua::StaWindowPolicy staWindow; bool staWanted=true; std::atomic<uint32_t> ntpSyncedAt{0};
+unsigned tzCalls=0; constexpr const char* TIMEZONE="UTC0";
+void configTzTime(const char*,const char*,const char*,const char*) { ++tzCalls; }
 struct Device { unsigned restarts=0; void restart() { ++restarts; } } ESP;
 enum class TimeSource { None,Browser,Ntp,Rtc };
 struct TimeState { TimeSource value=TimeSource::None; void store(TimeSource next) { value=next; } } timeSource;
@@ -322,6 +327,39 @@ void outage(uint8_t used=0) {
   recoveryStorageError=recoveryWriteAttempted=settingsDirty=false;
   recoveryLastWrite=0; wifiRecoveryClockMarker=0;
   ledota::lock=false; ledota::allowed=true; maintenance::requested=false; ESP.restarts=0;
+  staWindow.begin(0); staWanted=true; ntpSyncedAt.store(0);
+}
+// The gateway keeps its router connection only in windows; an intentional pause
+// is never counted as an outage and never triggers a recovery restart.
+void checkWindow() {
+  outage(); wifiRecovery.begin(0);
+  startStaAttempt(0); updateNetwork(0);
+  assert(staWanted && staAttemptActive && WiFi.starts==1);
+  WiFi.state=WL_CONNECTED; updateNetwork(1000); assert(staWanted && WiFi.stops==0);
+  updateNetwork(aqua::StaWindowPolicy::MAINTENANCE_MS-1); assert(staWanted && WiFi.stops==0);
+  updateNetwork(aqua::StaWindowPolicy::MAINTENANCE_MS);  // Window ends, clock is valid.
+  assert(!staWanted && WiFi.stops==1 && WiFi.state==WL_DISCONNECTED && !staAttemptActive);
+  const unsigned startsAfterClose=WiFi.starts;
+  for(uint32_t now=aqua::StaWindowPolicy::MAINTENANCE_MS;now<7200000;now+=1000) { updateNetwork(now); pollWifiRecovery(now); }
+  assert(WiFi.starts==startsAfterClose && WiFi.stops==1 && ESP.restarts==0);
+  assert(!wifiRecovery.restartDue(7200000) && wifiRecovery.used()==0 && preferences.writes==0);
+  // A phone request reconnects at once and asks NTP again right away.
+  unsigned tz=tzCalls; staWindow.openMaintenance(7200000); updateNetwork(7200001);
+  assert(staWanted && tzCalls==tz+1 && staAttemptActive && WiFi.starts==startsAfterClose+1);
+  // An upload in progress holds the window open past its normal end.
+  WiFi.state=WL_CONNECTED; ledota::lock=true;
+  updateNetwork(7200001+aqua::StaWindowPolicy::MAINTENANCE_MS+5000); assert(staWanted && WiFi.stops==1);
+  ledota::lock=false;
+  updateNetwork(7200001+2*aqua::StaWindowPolicy::MAINTENANCE_MS+4999); assert(staWanted); // 10 min counted from the last busy poll.
+  updateNetwork(7200001+2*aqua::StaWindowPolicy::MAINTENANCE_MS+5000); assert(!staWanted && WiFi.stops==2);
+  // Without a valid clock the gateway reaches for NTP on its own.
+  tz=tzCalls; clockValid=false; updateNetwork(15000000);
+  assert(staWanted && tzCalls==tz+1);
+  clockValid=true; updateNetwork(15001000); assert(!staWanted && WiFi.stops==3);
+  // No Wi-Fi configured: never wanted, nothing to disconnect.
+  const char* saved=wifi.ssid; wifi.ssid=""; staWindow.openMaintenance(16000000);
+  updateNetwork(16000001); assert(!staWanted); wifi.ssid=saved;
+  std::puts("PASS network window: closes after 10 min, no outage counting or restart, phone request/NTP/upload keep or reopen it");
 }
 void checkRecovery() {
   outage();
@@ -430,6 +468,7 @@ void checkRecovery() {
   std::puts("PASS Wi-Fi recovery: actual reboot/clock path, persistent two-restart cap, stable reset, flapping, safety gates, NVS failure/backoff, rollover, RTC one-shot eligibility");
 }
 void check() {
+  staWindow.begin(0);
   startStaAttempt(0);
   updateNetwork(0); // The production loop starts observing immediately after boot.
   assert(WiFi.starts==1 && staAttemptActive && WiFi.power==WIFI_POWER_8_5dBm);
@@ -467,6 +506,7 @@ void check() {
   updateNetwork(34999); assert(WiFi.starts==2); // Rollover preserves both deadline and backoff.
   std::puts("PASS network: actual main callpath, bounded STA attempts/backoff, success reset, async credential switch, rollover, TX calibration, no password logging");
   checkRecovery();
+  checkWindow();
 }
 } // namespace network_test
 '''

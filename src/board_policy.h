@@ -27,6 +27,53 @@ class MaintenanceButtonPolicy {
   uint32_t started_ = 0;
 };
 
+// When the gateway keeps its router connection up. The radio is shared with
+// ESP-NOW and BLE, so staying associated all day only adds heat. Wi-Fi is
+// wanted (a) for a maintenance window after boot and after a phone request,
+// extended while an upload or similar activity is in progress, (b) whenever the
+// wall clock is not set, to reach NTP, and (c) for a short re-sync window once
+// a day. Everything else (ESP-NOW, BLE, lighting) never depends on it.
+class StaWindowPolicy {
+ public:
+  static constexpr uint32_t MAINTENANCE_MS = 600000;      // 10 min
+  static constexpr uint32_t SYNC_INTERVAL_MS = 86400000;  // 24 h between NTP re-syncs
+  static constexpr uint32_t SYNC_WINDOW_MS = 180000;      // 3 min to complete one
+  static constexpr uint32_t SYNC_RETRY_MS = 3600000;      // 1 h before retrying a missed re-sync
+
+  // The boot window opens the same maintenance window as a phone request.
+  void begin(uint32_t now) {
+    lastSync_ = now; syncing_ = false; haveSeenNtp_ = false; openMaintenance(now);
+  }
+  void openMaintenance(uint32_t now) { maintenance_ = true; openedAt_ = now; }
+  // `ntpSyncedAt` is the millis() of the latest NTP sync, 0 if none yet.
+  bool wanted(uint32_t now, bool clockValid, bool busy, uint32_t ntpSyncedAt) {
+    if (ntpSyncedAt && (!haveSeenNtp_ || ntpSyncedAt != seenNtp_)) {
+      haveSeenNtp_ = true; seenNtp_ = ntpSyncedAt; lastSync_ = now; syncing_ = false;
+    }
+    if (maintenance_) {
+      if (busy) openedAt_ = now;
+      if (static_cast<uint32_t>(now - openedAt_) < MAINTENANCE_MS) return true;
+      maintenance_ = false;
+    }
+    if (!clockValid) return true;
+    if (!syncing_ && static_cast<uint32_t>(now - lastSync_) >= SYNC_INTERVAL_MS) { syncing_ = true; syncStarted_ = now; }
+    if (syncing_ && static_cast<uint32_t>(now - syncStarted_) >= SYNC_WINDOW_MS) {
+      syncing_ = false;
+      lastSync_ = now - (SYNC_INTERVAL_MS - SYNC_RETRY_MS);  // Missed it: try again in an hour.
+    }
+    return syncing_;
+  }
+  // Seconds left of the maintenance window, 0 if none. Call after wanted().
+  uint32_t maintenanceRemainingSeconds(uint32_t now) const {
+    if (!maintenance_) return 0;
+    const uint32_t elapsed = static_cast<uint32_t>(now - openedAt_);
+    return elapsed >= MAINTENANCE_MS ? 0 : (MAINTENANCE_MS - elapsed + 999) / 1000;
+  }
+ private:
+  bool maintenance_ = false, syncing_ = false, haveSeenNtp_ = false;
+  uint32_t openedAt_ = 0, syncStarted_ = 0, lastSync_ = 0, seenNtp_ = 0;
+};
+
 // All time comparisons are wrap-safe elapsed times, never waits.
 class SlaveAccessPointPolicy {
  public:

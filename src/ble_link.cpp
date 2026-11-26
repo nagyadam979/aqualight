@@ -17,6 +17,10 @@ namespace blelink {
 namespace {
 constexpr uint16_t NO_HANDLE = 0xffff;
 constexpr uint32_t ADVERTISING_RETRY_MS = 5000;
+// NimBLE's default (0) advertises every 30-60 ms. The status packet changes every
+// 5 s and a phone only needs to see the lamp within a second or two, so advertise
+// about once a second (units of 0.625 ms).
+constexpr uint16_t ADVERTISING_INTERVAL_MIN = 1600, ADVERTISING_INTERVAL_MAX = 2000;
 constexpr size_t INFO_LIMIT = 256;
 struct Incoming { uint32_t generation, at; uint16_t length; uint8_t data[FRAME_LIMIT]; };
 Protocol protocol;
@@ -149,6 +153,8 @@ bool begin(const Config& config) {
         tx->setValue(""); tx->setCallbacks(&txCallbacks); info->setCallbacks(&infoCallbacks);
         auto* advertising = NimBLEDevice::getAdvertising();
         if (server->start() && advertising) {
+          advertising->setMinInterval(ADVERTISING_INTERVAL_MIN);
+          advertising->setMaxInterval(ADVERTISING_INTERVAL_MAX);
           advertising->enableScanResponse(true);
           if (advertising->addServiceUUID(SERVICE_UUID) && advertising->setName(config.name) && advertising->start()) initialized = true;
         }
