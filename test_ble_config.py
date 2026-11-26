@@ -39,6 +39,7 @@ class FakeEnv(dict):
 
 
 KEY = "00112233445566778899aabbccddeeff"
+PIN_1111_KEY = "e6cc7d46ec8ec9687b19724fc46deda2"  # pbkdf2-hmac-sha256("1111", "AquaLight-BLE-2 PIN", 100000, 16)
 
 
 class BleConfigTests(unittest.TestCase):
@@ -107,6 +108,46 @@ class BleConfigTests(unittest.TestCase):
                 with self.subTest(text=text), self.assertRaises(ValueError):
                     generator.generate(source, output)
             self.assertFalse(output.exists())
+
+    def test_pin_derived_key_header_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, output = Path(directory) / "private.json", Path(directory) / "header.h"
+            self.raw(source, {"passkey": 234567, "pin": "1111"})
+            self.assertEqual(generator.load_config(source).hex(), PIN_1111_KEY)
+            generator.generate(source, output)
+            self.assertIn(", ".join("0x" + PIN_1111_KEY[i:i + 2] for i in range(0, 32, 2)), output.read_text())
+            self.assertNotIn("1111", output.read_text())
+            for bad in ("", "123", "1" * 13, "12a4", 1111, None, True):
+                self.raw(source, {"pin": bad})
+                with self.subTest(pin=bad), self.assertRaises(ValueError):
+                    generator.load_config(source)
+            self.raw(source, {"pin": "1111", "commandKey": KEY})
+            with self.assertRaisesRegex(ValueError, "not both"):
+                generator.load_config(source)
+
+    def test_set_pin_replaces_key_keeps_passkey_and_cli_stays_quiet(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source, output = folder / "private.json", folder / "header.h"
+            self.raw(source, {"passkey": 234567, "commandKey": KEY})
+            generator.set_pin(source, "1111")
+            self.assertEqual(json.loads(source.read_text()), {"passkey": 234567, "pin": "1111"})
+            self.assertEqual(source.stat().st_mode & 0o777, 0o600)
+            for bad in ("12", "abcd", "1" * 13, ""):
+                with self.subTest(pin=bad), self.assertRaises(ValueError):
+                    generator.set_pin(source, bad)
+            self.assertEqual(json.loads(source.read_text()), {"passkey": 234567, "pin": "1111"})
+            with self.assertRaises(FileExistsError):
+                generator.add_command_key(source)
+            result = self.cli("--config", source, "--set-pin", "2468", "--output", output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("2468", result.stdout + result.stderr)
+            self.assertEqual(generator.load_config(source), generator.derive_key("2468"))
+            self.assertNotEqual(generator.derive_key("2468"), generator.derive_key("1111"))
+            deployment, link = folder / "deployment.json", folder / "link.txt"
+            deployment.write_text(json.dumps({"url": "https://example.invalid/aqua/"}))
+            self.assertEqual(self.cli("--config", source, "--deployment", deployment, "--pairing-link", link).returncode, 0)
+            self.assertEqual(link.read_text(), "https://example.invalid/aqua/#k=" + generator.derive_key("2468").hex() + "\n")
 
     def test_init_exclusive_random_nonzero_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as directory:

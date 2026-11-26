@@ -8,7 +8,7 @@ const path = require('path');
 const vm = require('vm');
 const {execFileSync} = require('child_process');
 const crypto = require('crypto');
-const {BleTransport, UUIDS, KEY_STORAGE, DOMAIN} = require('./ble-web/ble_transport.js');
+const {BleTransport, UUIDS, KEY_STORAGE, DOMAIN, PIN_SALT, PIN_ITERATIONS} = require('./ble-web/ble_transport.js');
 const KEY = '000102030405060708090a0b0c0d0e0f', NONCE = '101112131415161718191a1b1c1d1e1f';
 // Independent device-side check with Node's HMAC, not the browser code path.
 const expectedMac = (key, nonce, id, json) => crypto.createHmac('sha256', Buffer.from(key, 'hex'))
@@ -239,7 +239,7 @@ async function protocolTests() {
   await readOnly.transport.request('/api/state');
   assert.equal(readOnly.owner.requests[0].mac, '0'.repeat(64));
   const framesBefore = readOnly.owner.frames.length;
-  await assert.rejects(readOnly.transport.request('/api/mode', {mode: 'off'}), /vezérlőkulcs/);
+  await assert.rejects(readOnly.transport.request('/api/mode', {mode: 'off'}), /PIN/);
   assert.equal(readOnly.owner.frames.length, framesBefore);
 
   // Key management: validation, normalization, persistence, setup-link import.
@@ -261,6 +261,22 @@ async function protocolTests() {
   assert.deepEqual(replaced, ['/a/led-strip.html?x=1']); assert.equal(storage.getItem(KEY_STORAGE), KEY);
   assert.deepEqual(keyEvents, [true, false, true]);
   assert.equal(new BleTransport({storage, subtle: crypto.webcrypto.subtle}).hasKey, true, 'stored key survives reload');
+  // PIN: derived with PBKDF2 (same parameters as the firmware build tool); only the key is stored.
+  const PIN_KEY = 'e6cc7d46ec8ec9687b19724fc46deda2'; // python hashlib.pbkdf2_hmac('sha256', b'1111', salt, 100000, 16)
+  assert.equal(crypto.pbkdf2Sync('1111', PIN_SALT, PIN_ITERATIONS, 16, 'sha256').toString('hex'), PIN_KEY);
+  const pinStorage = new MemoryStorage();
+  const pinned = new BleTransport({bluetooth: {requestDevice() {}}, secureContext: true, storage: pinStorage, subtle: crypto.webcrypto.subtle});
+  for (const bad of ['', '123', '1234567890123', 'abc1', '12 34', '1111x', null, 5]) assert.equal(await pinned.setSecret(bad), false, String(bad));
+  assert.equal(pinned.hasKey, false); assert.equal(pinStorage.getItem(KEY_STORAGE), null);
+  assert.equal(await pinned.setSecret(' 1111 '), true);
+  assert.equal(pinStorage.getItem(KEY_STORAGE), PIN_KEY); assert.ok(![...pinStorage.values.values()].some(value => value.includes('1111') && value !== PIN_KEY));
+  assert.equal(await pinned.setSecret(KEY), true); assert.equal(pinStorage.getItem(KEY_STORAGE), KEY, 'a 32-hex key is still accepted');
+  const noCrypto = new BleTransport({storage: new MemoryStorage()}); noCrypto.subtle = null;
+  assert.equal(await noCrypto.setSecret('1111'), false, 'no Web Crypto, no PIN');
+  // A device built with the PIN-derived key accepts the page's signature.
+  const pinDevice = fixture({}, {storage: new MemoryStorage({[KEY_STORAGE]: PIN_KEY})}); pinDevice.owner.key = PIN_KEY;
+  await pinDevice.transport.connect(); await pinDevice.transport.request('/api/mode', {mode: 'auto'});
+  assert.ok(pinDevice.owner.requests[0].valid);
   const broken = {getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, removeItem() { throw new Error('blocked'); }};
   const session = new BleTransport({storage: broken, subtle: crypto.webcrypto.subtle});
   assert.equal(session.hasKey, false); assert.equal(session.setKey(KEY), true); assert.equal(session.hasKey, true);

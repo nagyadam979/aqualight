@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Generate the private BLE command-key header without printing the key.
 
-Protocol 2 signs commands with a random 128-bit key instead of OS pairing. A
-legacy six-digit "passkey" may remain in the file while devices still run
-protocol 1; it is validated but no longer compiled in.
+Protocol 2 signs commands with a 128-bit key instead of OS pairing. The key is
+either random ("commandKey") or derived from a short numeric "pin" with
+PBKDF2-HMAC-SHA256 (the page derives the same key from what the user types).
+A short PIN is weak against someone who records a signed command; the slow
+derivation only raises the cost of guessing it. A legacy six-digit "passkey"
+may remain in the file while devices still run protocol 1; it is validated but
+no longer compiled in.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +23,15 @@ import tempfile
 DEFAULT_CONFIG = ".ota-credentials-ble.json"
 DEFAULT_DEPLOYMENT = ".ble-deployment.json"
 KEY_PATTERN = re.compile(r"[0-9a-f]{32}")
+PIN_PATTERN = re.compile(r"[0-9]{4,12}")
+# Must match ble-web/ble_transport.js (PIN_SALT, PIN_ITERATIONS).
+PIN_SALT = b"AquaLight-BLE-2 PIN"
+PIN_ITERATIONS = 100000
+
+
+def derive_key(pin):
+    """16-byte command key for a numeric PIN string."""
+    return hashlib.pbkdf2_hmac("sha256", pin.encode("ascii"), PIN_SALT, PIN_ITERATIONS, 16)
 
 
 def _new_key():
@@ -74,8 +88,10 @@ def _read_private(path):
             config = json.load(stream, object_pairs_hook=_unique_object)
         except (json.JSONDecodeError, UnicodeError) as error:
             raise ValueError("Invalid private BLE configuration JSON") from error
-    if not isinstance(config, dict) or not set(config) <= {"passkey", "commandKey"}:
+    if not isinstance(config, dict) or not set(config) <= {"passkey", "commandKey", "pin"}:
         raise ValueError("Invalid private BLE configuration fields")
+    if "commandKey" in config and "pin" in config:
+        raise ValueError("Use either a command key or a PIN in the private BLE configuration, not both")
     if "passkey" in config:
         passkey = config["passkey"]
         if type(passkey) is not int or not 100000 <= passkey <= 999999:
@@ -84,14 +100,28 @@ def _read_private(path):
         key = config["commandKey"]
         if not isinstance(key, str) or not KEY_PATTERN.fullmatch(key) or key == "0" * 32:
             raise ValueError("The BLE command key must be 32 lowercase hex characters")
+    if "pin" in config:
+        pin = config["pin"]
+        if not isinstance(pin, str) or not PIN_PATTERN.fullmatch(pin):
+            raise ValueError("The BLE PIN must be 4 to 12 digits in a string")
     return config
+
+
+def set_pin(path, pin):
+    """Switch the file to a PIN-derived key, keeping the legacy passkey."""
+    if not isinstance(pin, str) or not PIN_PATTERN.fullmatch(pin):
+        raise ValueError("The BLE PIN must be 4 to 12 digits")
+    config = _read_private(path)
+    config.pop("commandKey", None)
+    config["pin"] = pin
+    _write_private(path, config, exclusive=False)
 
 
 def add_command_key(path):
     """Add a command key to an existing file, keeping the legacy passkey."""
     config = _read_private(path)
-    if "commandKey" in config:
-        raise FileExistsError("command key already present")
+    if "commandKey" in config or "pin" in config:
+        raise FileExistsError("command key or PIN already present")
     config["commandKey"] = _new_key()
     _write_private(path, config, exclusive=False)
 
@@ -99,8 +129,10 @@ def add_command_key(path):
 def load_config(path):
     """Return the 16-byte command key without including it in an error."""
     config = _read_private(path)
+    if "pin" in config:
+        return derive_key(config["pin"])
     if "commandKey" not in config:
-        raise ValueError("The private BLE configuration has no command key; run --add-command-key")
+        raise ValueError("The private BLE configuration has no command key or PIN; run --add-command-key or --set-pin")
     return bytes.fromhex(config["commandKey"])
 
 
@@ -193,12 +225,13 @@ def main(argv=None):
     parser.add_argument("--output")
     parser.add_argument("--init", action="store_true")
     parser.add_argument("--add-command-key", action="store_true")
+    parser.add_argument("--set-pin", metavar="PIN", help="use a PIN-derived key (4-12 digits) instead of a random one")
     parser.add_argument("--pairing-link", metavar="FILE",
                         help="write the one-time page setup link to a new 0600 file (never printed)")
     parser.add_argument("--deployment", default=DEFAULT_DEPLOYMENT)
     args = parser.parse_args(argv)
-    if not (args.init or args.add_command_key or args.output or args.pairing_link):
-        parser.error("--init, --add-command-key, --output or --pairing-link is required")
+    if not (args.init or args.add_command_key or args.set_pin or args.output or args.pairing_link):
+        parser.error("--init, --add-command-key, --set-pin, --output or --pairing-link is required")
     try:
         if args.init:
             init_config(args.config)
@@ -206,6 +239,9 @@ def main(argv=None):
         if args.add_command_key:
             add_command_key(args.config)
             print("BLE command key added; the key was not printed.")
+        if args.set_pin:
+            set_pin(args.config, args.set_pin)
+            print("BLE PIN set; rebuild and flash both lamps for it to take effect.")
         if args.output:
             generate(args.config, args.output)
         if args.pairing_link:

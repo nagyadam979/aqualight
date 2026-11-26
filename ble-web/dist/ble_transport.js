@@ -1,6 +1,8 @@
 /* AquaLight BLE, protocol 2. No OS pairing: state reads are open, commands are
- * signed with HMAC-SHA256 under a 128-bit command key. The key is the only
- * thing persisted (localStorage of this origin); device state is not.
+ * signed with HMAC-SHA256 under a 128-bit command key. The key is either typed
+ * as 32 hex characters or derived from a short numeric PIN (PBKDF2, same
+ * parameters as tools/generate_ble_config.py). Only the derived key is
+ * persisted (localStorage of this origin), never the PIN; device state is not.
  * Browser API: https://developer.chrome.com/docs/capabilities/bluetooth
  */
 (function (root) {
@@ -14,6 +16,8 @@
   const HEADER = 10, REQUEST_LIMIT = 2048, RESPONSE_LIMIT = 6144, MAC_HEX = 64;
   const KEY_STORAGE = 'aqualight.bleCommandKey', DOMAIN = 'AquaLight-BLE-2';
   const UNSIGNED = '0'.repeat(MAC_HEX);
+  // Must match PIN_SALT / PIN_ITERATIONS in tools/generate_ble_config.py.
+  const PIN_SALT = 'AquaLight-BLE-2 PIN', PIN_ITERATIONS = 100000;
   const normalizeKey = value => {
     const key = typeof value === 'string' ? value.trim().toLowerCase().replace(/[\s-]/g, '') : '';
     return /^[0-9a-f]{32}$/.test(key) && !/^0+$/.test(key) ? key : null;
@@ -63,6 +67,19 @@
       try { if (this.storage) this.storage.setItem(KEY_STORAGE, key); } catch { /* Session-only key. */ }
       this.dispatchEvent(new Event('key'));
       return true;
+    }
+
+    // Accepts 32 hex characters or a 4-12 digit PIN. Resolves to false for
+    // anything else, or if the browser cannot derive keys; nothing is stored then.
+    async setSecret(value) {
+      if (this.setKey(value)) return true;
+      const pin = typeof value === 'string' ? value.trim() : '';
+      if (!/^[0-9]{4,12}$/.test(pin) || !this.subtle) return false;
+      try {
+        const material = await this.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+        const bits = await this.subtle.deriveBits({name: 'PBKDF2', salt: new TextEncoder().encode(PIN_SALT), iterations: PIN_ITERATIONS, hash: 'SHA-256'}, material, 128);
+        return this.setKey(toHex(new Uint8Array(bits)));
+      } catch { return false; }
     }
 
     clearKey() {
@@ -194,7 +211,7 @@
       if (method === 'GET' ? path !== '/api/state' : !POST_PATHS.has(path))
         return Promise.reject(new Error('Ez a művelet a Bluetooth-próbában nem érhető el.'));
       if (method === 'POST' && !this.keyHex)
-        return Promise.reject(new Error('Nincs megadva vezérlőkulcs, ezért csak olvasni lehet. Nyisd meg egyszer a beállító linket, vagy add meg a kulcsot.'));
+        return Promise.reject(new Error('Nincs megadva PIN, ezért csak olvasni lehet. Add meg a PIN-t az oldalon.'));
       const encodedForm = form === undefined ? '' : new URLSearchParams(form).toString();
       const bytes = new TextEncoder().encode(JSON.stringify({method, path, form: encodedForm}));
       if (bytes.length + MAC_HEX > this.info.requestLimit) return Promise.reject(new Error('A parancs túl hosszú a Bluetooth-kapcsolathoz.'));
@@ -297,5 +314,5 @@
   }
 
   root.AquaBleTransport = new BleTransport();
-  if (typeof module !== 'undefined' && module.exports) module.exports = {BleTransport, UUIDS, KEY_STORAGE, DOMAIN};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {BleTransport, UUIDS, KEY_STORAGE, DOMAIN, PIN_SALT, PIN_ITERATIONS};
 })(typeof window !== 'undefined' ? window : globalThis);

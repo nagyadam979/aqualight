@@ -34,7 +34,7 @@ html[data-channels="1"]{--warm:#f3ba72}html[data-channels="1"] .graphlegend,html
     <div class="brand"><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 30 30" fill="none"><path d="M7 14a8 8 0 0 1 16 0" stroke="#f3ba72" stroke-width="1.7"/><path d="M4 19c4-4 7 4 11 0s7 4 11 0M7 24c3-3 5 3 8 0s5 3 8 0" stroke="#81cdec" stroke-width="1.7" stroke-linecap="round"/></svg></span>AquaLight</div>
     <div class="topright"><span id="connection" class="connection" role="status"><span class="dot"></span><span id="connectionText">Kapcsolódás</span></span><button class="iconbtn" id="settingsShortcut" aria-label="Beállítások megnyitása" title="Beállítások"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h16M4 17h16M8 4v6M16 14v6" stroke-linecap="round"/></svg></button></div>
   </header>
-  <section id="bleConnectionPanel" class="panel" aria-label="Bluetooth-kapcsolat" hidden><div class="panelhead"><h2>Bluetooth-kapcsolat</h2></div><p id="bleStatus" role="status">A méréshez és vezérléshez csatlakozz a terráriumhoz.</p><div class="programactions"><button type="button" class="btn primary" id="bleConnect">Csatlakozás</button><button type="button" class="btn" id="bleDisconnect" disabled>Kapcsolat bontása</button></div><p class="subtle">Android Chrome szükséges. Rendszerszintű párosítás nincs: az állapot kulcs nélkül is olvasható, a parancsokat az oldal a vezérlőkulccsal írja alá.</p><p id="bleKeyStatus" class="subtle" role="status"></p><div class="programactions"><input type="password" id="bleKeyInput" autocomplete="off" spellcheck="false" maxlength="40" placeholder="32 jegyű vezérlőkulcs" aria-label="Vezérlőkulcs"><button type="button" class="btn" id="bleKeySave">Kulcs mentése</button><button type="button" class="btn" id="bleKeyClear">Kulcs törlése</button></div><p class="subtle">Másik vezérlő: <a href="./index.html">terrárium · 2 csatorna</a>. Váltás előtt mentsd a programot, hogy a szerkesztés megmaradjon.</p><p id="bleOfflineReady" class="subtle">Az offline felület előkészítése folyamatban.</p></section>
+  <section id="bleConnectionPanel" class="panel" aria-label="Bluetooth-kapcsolat" hidden><div class="panelhead"><h2>Bluetooth-kapcsolat</h2></div><p id="bleStatus" role="status">A méréshez és vezérléshez csatlakozz a terráriumhoz.</p><div class="programactions"><button type="button" class="btn primary" id="bleConnect">Csatlakozás</button><button type="button" class="btn" id="bleDisconnect" disabled>Kapcsolat bontása</button></div><p class="subtle">Android Chrome szükséges. Rendszerszintű párosítás nincs: az állapot PIN nélkül is olvasható, a parancsokat az oldal a PIN-ből levezetett kulccsal írja alá.</p><p id="bleKeyStatus" class="subtle" role="status"></p><div class="programactions"><input type="password" id="bleKeyInput" autocomplete="off" spellcheck="false" maxlength="40" inputmode="text" placeholder="PIN" aria-label="PIN"><button type="button" class="btn" id="bleKeySave">PIN mentése</button><button type="button" class="btn" id="bleKeyClear">PIN törlése</button></div><p class="subtle">Másik vezérlő: <a href="./index.html">terrárium · 2 csatorna</a>. Váltás előtt mentsd a programot, hogy a szerkesztés megmaradjon.</p><p id="bleOfflineReady" class="subtle">Az offline felület előkészítése folyamatban.</p></section>
   <div class="heading"><div><p class="eyebrow">A fény napi ritmusa</p><h1 id="deviceName">led-szallag</h1></div><div class="clockblock"><div id="clock" class="clock">--:--</div><div id="clockLabel" class="clocklabel">Az eszköz ideje</div></div></div>
   <section class="sensors" aria-label="Élő mérések">
     <div class="sensor" id="temperatureCard"><div class="sensor-label"><svg viewBox="0 0 20 20" fill="none" stroke-width="1.5"><path d="M7 11.5V5a3 3 0 0 1 6 0v6.5a5 5 0 1 1-6 0Z"/><path d="M10 7v7" stroke-linecap="round"/></svg>Hőmérséklet</div><div class="sensor-value"><span id="temperature">—</span><small>°C</small></div><div class="sensor-note" id="temperatureNote">Várakozás a mérésre</div></div>
@@ -75,7 +75,7 @@ html[data-channels="1"]{--warm:#f3ba72}html[data-channels="1"] .graphlegend,html
   </div></details>
   <details id="diagnostics" class="settings"><summary>Frissítés és diagnosztika<svg viewBox="0 0 20 20" fill="none" stroke-width="1.5"><path d="m5 8 5 5 5-5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><div class="settingsbody">
     <section class="settingsection" id="meshSection"><h3>Vezérlők közötti kapcsolat</h3><dl id="meshData" class="networkinfo" hidden><dt>Szerep</dt><dd id="meshRole">—</dd><dt>Másik vezérlő</dt><dd id="meshLink">—</dd><dt>Utolsó állapot</dt><dd id="meshPeerAge">—</dd><dt>Rádiócsatorna</dt><dd id="meshChannel">—</dd><dt>Közvetlen rádió</dt><dd id="meshReady">—</dd><dt>Elhagyott üzenetek</dt><dd id="meshDropped">—</dd></dl></section>
-    <section class="settingsection"><h3>Működési diagnosztika</h3><p id="diagnosticNotice">Diagnosztikai adatok betöltése…</p><dl id="diagnosticData" class="networkinfo" hidden><dt>Szenzor</dt><dd id="diagnosticSensor">—</dd><dt>Első hiba</dt><dd id="diagnosticFirstError">—</dd><dt>Utolsó hiba</dt><dd id="diagnosticLastError">—</dd><dt>Mérések</dt><dd id="diagnosticReads">—</dd><dt>Inicializálás</dt><dd id="diagnosticInits">—</dd><dt>I²C-vonalak</dt><dd id="diagnosticBus">—</dd><dt>I²C-címpróba</dt><dd id="diagnosticProbe">—</dd><dt>Mérési idő</dt><dd id="diagnosticReadTiming">—</dd><dt>Indítási idő</dt><dd id="diagnosticInitTiming">—</dd><dt>LED vezérlés</dt><dd id="diagnosticControl">—</dd><dt>Főciklus</dt><dd id="diagnosticLoop">—</dd><dt>Webkiszolgálás</dt><dd id="diagnosticHttp">—</dd><dt>Szabad memória</dt><dd id="diagnosticHeap">—</dd><dt>Újraindítás oka</dt><dd id="diagnosticReset">—</dd></dl></section>
+    <section class="settingsection"><h3>Működési diagnosztika</h3><p id="diagnosticNotice">Diagnosztikai adatok betöltése…</p><dl id="diagnosticData" class="networkinfo" hidden><dt>Szenzor</dt><dd id="diagnosticSensor">—</dd><dt>Lapka hőmérséklete</dt><dd id="diagnosticChip">—</dd><dt>Első hiba</dt><dd id="diagnosticFirstError">—</dd><dt>Utolsó hiba</dt><dd id="diagnosticLastError">—</dd><dt>Mérések</dt><dd id="diagnosticReads">—</dd><dt>Inicializálás</dt><dd id="diagnosticInits">—</dd><dt>I²C-vonalak</dt><dd id="diagnosticBus">—</dd><dt>I²C-címpróba</dt><dd id="diagnosticProbe">—</dd><dt>Mérési idő</dt><dd id="diagnosticReadTiming">—</dd><dt>Indítási idő</dt><dd id="diagnosticInitTiming">—</dd><dt>LED vezérlés</dt><dd id="diagnosticControl">—</dd><dt>Főciklus</dt><dd id="diagnosticLoop">—</dd><dt>Webkiszolgálás</dt><dd id="diagnosticHttp">—</dd><dt>Szabad memória</dt><dd id="diagnosticHeap">—</dd><dt>Újraindítás oka</dt><dd id="diagnosticReset">—</dd></dl></section>
     <section class="settingsection" id="firmwareUpdateSection"><h3>Firmware</h3><dl class="networkinfo"><dt>Futó verzió</dt><dd id="firmwareVersion">—</dd></dl><p class="subtle">A firmware USB-n vagy helyi ArduinoOTA-val frissíthető; a szalagnál a karbantartási hotspoton át.</p></section>
     <section class="settingsection" id="localAccessSection"><h3>Helyi elérés</h3><div id="maintenanceApAction" hidden><p>A hotspot 10 percig elérhető, csatlakoztatott kliens mellett tovább működik. Csatlakoztasd a számítógépet ehhez a hálózathoz, majd indíts helyi OTA-frissítést. A jelszó a vezérlő külön megadott hotspotjelszava.</p><button type="button" class="btn" id="startMaintenanceAp" disabled>Karbantartási hotspot indítása</button><dl class="networkinfo"><dt>Hotspot neve</dt><dd id="maintenanceApName">Nem aktív</dd><dt>Hotspot címe</dt><dd id="maintenanceApAddress">—</dd></dl></div><dl class="networkinfo"><dt>LAN OTA</dt><dd><code id="localOtaAddress">led-control.local:3232</code><span id="localOtaStatus" class="localstatus">Állapot nem közölt</span></dd><dt class="localTelnet">Telnet</dt><dd class="localTelnet"><code id="telnetAddress">led-control.local:23</code><span id="telnetStatus" class="localstatus">Állapot nem közölt</span></dd></dl><p class="localTelnet">Mindkét helyi szolgáltatás jelszava a vezérlő saját Wi-Fi-hálózatának jelszava.</p></section>
   </div></details>
@@ -197,7 +197,7 @@ async function connectBle() {
     const state = await refresh(true);
     if (session !== bleSessionRevision) return;
     if (!state) throw new Error('A kapcsolat létrejött, de az állapot lekérése még nem sikerült.');
-    if (!window.AquaBleTransport.hasKey) { text('bleStatus', 'Kapcsolódva · csak olvasás: vezérlőkulcs nélkül az órát sem állítjuk.'); return; }
+    if (!window.AquaBleTransport.hasKey) { text('bleStatus', 'Kapcsolódva · csak olvasás: PIN nélkül az órát sem állítjuk.'); return; }
     text('bleStatus', 'Kapcsolódva · óra beállítása a telefonról…');
     try {
       await mutate('/api/time', {epoch: String(Math.floor(Date.now() / 1000))});
@@ -223,16 +223,16 @@ function setupBle() {
   const transport = window.AquaBleTransport;
   transport.importKeyFromLocation(window.location, window.history);
   const keyStatus = () => text('bleKeyStatus', transport.hasKey
-    ? 'Vezérlőkulcs: elmentve ezen a telefonon.'
-    : 'Vezérlőkulcs: nincs megadva, ezért csak olvasni lehet. Nyisd meg egyszer a beállító linket, vagy írd be a kulcsot.');
+    ? 'PIN: elmentve ezen a telefonon.'
+    : 'PIN: nincs megadva, ezért csak olvasni lehet. Írd be a PIN-t.');
   keyStatus();
   transport.addEventListener('key', keyStatus);
-  $('bleKeySave').addEventListener('click', () => {
+  $('bleKeySave').addEventListener('click', async () => {
     const input = $('bleKeyInput');
-    if (transport.setKey(input.value)) { input.value = ''; notify('A vezérlőkulcs elmentve.'); }
-    else notify('A kulcs 32 hexadecimális karakter (0–9, a–f).', true);
+    if (await transport.setSecret(input.value)) { input.value = ''; notify('A PIN elmentve.'); }
+    else notify('A PIN 4–12 számjegy (vagy 32 hexadecimális karakteres kulcs).', true);
   });
-  $('bleKeyClear').addEventListener('click', () => { transport.clearKey(); notify('A vezérlőkulcs törölve erről a telefonról.'); });
+  $('bleKeyClear').addEventListener('click', () => { transport.clearKey(); notify('A PIN törölve erről a telefonról.'); });
   window.AquaBleTransport.addEventListener('state', event => {
     if (event.detail.state === 'disconnected' || event.detail.state === 'error') {
       ++bleSessionRevision; ++controlRevision; bleConnecting = false;
@@ -291,6 +291,8 @@ function updateControls() {
 }
 
 function renderDiagnostics(state) {
+  // The ESP32-C3 die temperature: runs warmer than the air; shows load, not climate.
+  text('diagnosticChip', finite(state.chipTemperature) ? state.chipTemperature.toFixed(1) + ' °C (a lapka, nem a levegő)' : '—');
   const data = state.diagnostics;
   const available = !!data && typeof data === 'object';
   $('diagnosticData').hidden = !available;

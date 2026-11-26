@@ -507,7 +507,7 @@ function meshView(hostChannels, search, role, bleAdapter = null) {
 async function bleModeUiTest() {
   class Adapter extends EventTarget {
     constructor() { super(); this.supported = true; this.connected = false; this.calls = []; this.connects = 0; this.channels = 2; this.hasKey = true; this.imports = []; }
-    setKey(value) { if (!/^[0-9a-f]{32}$/.test(value)) return false; this.hasKey = true; this.dispatchEvent(new Event('key')); return true; }
+    async setSecret(value) { if (!/^[0-9a-f]{32}$|^[0-9]{4,12}$/.test(value)) return false; this.hasKey = true; this.dispatchEvent(new Event('key')); return true; }
     clearKey() { this.hasKey = false; this.dispatchEvent(new Event('key')); }
     importKeyFromLocation(location, history) { this.imports.push({location, history}); return false; }
     event(state) { const event = new Event('state'); Object.defineProperty(event, 'detail', {value: {state, error: state === 'disconnected' ? 'A Bluetooth-kapcsolat megszakadt.' : ''}}); this.dispatchEvent(event); }
@@ -545,11 +545,11 @@ async function bleModeUiTest() {
   assert.equal(view.nodes.get('temperature').textContent, '—');
   assert.equal(adapter.imports.length, 1, 'setup link fragment is checked once on load');
   assert.match(view.nodes.get('bleKeyStatus').textContent, /elmentve/);
-  view.nodes.get('bleKeyInput').value = 'nem-kulcs'; view.nodes.get('bleKeySave').listeners.click();
-  assert.equal(view.nodes.get('bleKeyInput').value, 'nem-kulcs', 'an invalid key stays in the field');
+  view.nodes.get('bleKeyInput').value = 'nem-kulcs'; await view.nodes.get('bleKeySave').listeners.click();
+  assert.equal(view.nodes.get('bleKeyInput').value, 'nem-kulcs', 'an invalid PIN stays in the field');
   view.nodes.get('bleKeyClear').listeners.click();
   assert.match(view.nodes.get('bleKeyStatus').textContent, /csak olvasni/);
-  view.nodes.get('bleKeyInput').value = '000102030405060708090a0b0c0d0e0f'; view.nodes.get('bleKeySave').listeners.click();
+  view.nodes.get('bleKeyInput').value = '1111'; await view.nodes.get('bleKeySave').listeners.click();
   assert.equal(view.nodes.get('bleKeyInput').value, ''); assert.match(view.nodes.get('bleKeyStatus').textContent, /elmentve/);
   await view.run('connectBle()');
   assert.equal(adapter.connects, 1); assert.equal(view.run('online'), true);
@@ -903,6 +903,9 @@ async function meshUiTest() {
   // Firmware is updated only locally: the page shows the running version and local-access status.
   assert.equal(elements.get('checkUpdate'), undefined, 'No cloud update control remains');
   assert.equal(elements.get('firmwareVersion').textContent, '—');
+  assert.equal(elements.get('diagnosticChip').textContent, '—'); state.chipTemperature = 58.84; await run('refresh()');
+  assert.equal(elements.get('diagnosticChip').textContent, '58.8 °C (a lapka, nem a levegő)');
+  state.chipTemperature = null; await run('refresh()'); assert.equal(elements.get('diagnosticChip').textContent, '—');
   state.maintenance = {version: '1.1.0', localOtaReady: true, telnetReady: true, localOtaBusy: false};
   await run('refresh()');
   assert.equal(elements.get('firmwareVersion').textContent, '1.1.0');
