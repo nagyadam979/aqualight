@@ -1308,7 +1308,15 @@ void updateRadioPolicy(uint32_t now) {
     // An attached maintenance client keeps its channel; no scan may throw it off.
     const uint8_t next = accessPointPolicy.maintenanceActive(now) ? 0
         : channelSearchPolicy.next(now, peerOnline, radioChannel, clients);
-    if (next && !ledota::busy() && esp_wifi_set_channel(next, WIFI_SECOND_CHAN_NONE) == ESP_OK) radioChannel = next;
+    if (next && !ledota::busy()) {
+      // A running hotspot pins the radio to its own channel; set_channel alone
+      // would be undone and the search would retry one step forever (seen
+      // 2026-11-26: strip stuck on 11 with its fallback hotspot up, gateway on 4).
+      // Move the hotspot along with the search.
+      const bool moved = (!apActive || WiFi.softAP(apSsid.c_str(), apPassword.c_str(), next, false, 4)) &&
+          esp_wifi_set_channel(next, WIFI_SECOND_CHAN_NONE) == ESP_OK;
+      if (moved) radioChannel = next;
+    }
   }
   if (radioChannel != observedRadioChannel) {
     observedRadioChannel = radioChannel;

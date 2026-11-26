@@ -112,9 +112,17 @@ class ChannelSearchPolicy {
  public:
   static constexpr uint32_t LOST_MS = 6000;
   static constexpr uint32_t DWELL_MS = 2300;
+  // A client on the fallback hotspot holds the channel, but not forever: a phone
+  // or laptop that remembers the hotspot can rejoin it on its own and would
+  // otherwise keep the strip away from the gateway indefinitely.
+  static constexpr uint32_t CLIENT_HOLD_MS = 600000;
 
   uint8_t next(uint32_t now, bool peerOnline, uint8_t current, unsigned apClients) {
-    if (peerOnline || apClients) { lastStep_ = now; started_ = true; return 0; }
+    if (peerOnline) { lastStep_ = now; started_ = true; holding_ = false; return 0; }
+    if (apClients) {
+      if (!holding_) { holding_ = true; holdStart_ = now; }
+      if (static_cast<uint32_t>(now - holdStart_) < CLIENT_HOLD_MS) { lastStep_ = now; started_ = true; return 0; }
+    } else holding_ = false;
     if (!started_) { lastStep_ = now; started_ = true; return 0; }
     if (static_cast<uint32_t>(now - lastStep_) < DWELL_MS) return 0;
     lastStep_ = now;
@@ -122,8 +130,8 @@ class ChannelSearchPolicy {
   }
 
  private:
-  bool started_ = false;
-  uint32_t lastStep_ = 0;
+  bool started_ = false, holding_ = false;
+  uint32_t lastStep_ = 0, holdStart_ = 0;
 };
 
 }  // namespace aqua

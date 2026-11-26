@@ -17,10 +17,11 @@ namespace blelink {
 namespace {
 constexpr uint16_t NO_HANDLE = 0xffff;
 constexpr uint32_t ADVERTISING_RETRY_MS = 5000;
-// NimBLE's default (0) advertises every 30-60 ms. The status packet changes every
-// 5 s and a phone only needs to see the lamp within a second or two, so advertise
-// about once a second (units of 0.625 ms).
-constexpr uint16_t ADVERTISING_INTERVAL_MIN = 1600, ADVERTISING_INTERVAL_MAX = 2000;
+// NimBLE's default (0) advertises every 30-60 ms. 1-1.25 s was measured too slow:
+// scanners then received a fresh scan response (the status packet) only every
+// 1-1.5 min instead of every 5 s. 250-300 ms keeps the 5 s status cadence
+// visible at a quarter of the default radio activity (units of 0.625 ms).
+constexpr uint16_t ADVERTISING_INTERVAL_MIN = 400, ADVERTISING_INTERVAL_MAX = 480;
 constexpr size_t INFO_LIMIT = 256;
 struct Incoming { uint32_t generation, at; uint16_t length; uint8_t data[FRAME_LIMIT]; };
 Protocol protocol;

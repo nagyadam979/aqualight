@@ -49,7 +49,10 @@ assert "WiFi.softAP(" not in network_start and "if (MASTER) return !enabled;" in
 assert "ledota::begin()" in setup
 radio_policy = source[source.index("void updateRadioPolicy("):source.index("\nvoid acceptPeerSnapshot(")]
 assert "accessPointPolicy.maintenanceActive(now) ? 0" in radio_policy
-assert "if (next && !ledota::busy() && esp_wifi_set_channel" in radio_policy
+assert "if (next && !ledota::busy())" in radio_policy
+# The search moves a running hotspot with it before switching channel; otherwise the hotspot pins the radio.
+assert "(!apActive || WiFi.softAP(apSsid.c_str(), apPassword.c_str(), next, false, 4)) &&" in radio_policy
+assert radio_policy.index("WiFi.softAP(apSsid.c_str(), apPassword.c_str(), next") < radio_policy.index("esp_wifi_set_channel(next")
 master_block_start = setup.index("{", re.search(r"if\s*\(MASTER\)", setup).start())
 depth = 0
 for end in range(master_block_start, len(setup)):
@@ -233,7 +236,7 @@ void policies() {
   assert(search.next(2299, false, 4, 0) == 0);
   assert(search.next(2300, false, 4, 0) == 5);
   assert(search.next(4600, true, 5, 0) == 0);
-  assert(search.next(6900, false, 5, 1) == 0); // Don't move a connected setup client's AP.
+  assert(search.next(6900, false, 5, 1) == 0); // Don't move a connected setup client's AP...
   assert(search.next(9199, false, 5, 0) == 0);
   assert(search.next(9200, false, 5, 0) == 6);
   uint8_t channel = 13; uint32_t now = 9200;
@@ -242,6 +245,18 @@ void policies() {
   assert(search.next(now, false, 0, 0) == 0);
   assert(search.next(now + 2299, false, 0, 0) == 0);
   assert(search.next(now + 2300, false, 0, 0) == 1);
+  // ...but only for ten minutes: a remembered hotspot rejoined by a phone must not hold the strip off the gateway forever.
+  aqua::ChannelSearchPolicy held;
+  assert(held.next(0, false, 11, 0) == 0);
+  assert(held.next(1000, false, 11, 1) == 0);
+  assert(held.next(1000 + aqua::ChannelSearchPolicy::CLIENT_HOLD_MS - 1, false, 11, 1) == 0);
+  // The hold ends; the first step comes one dwell after the last held poll.
+  const uint32_t lastHeld = 1000 + aqua::ChannelSearchPolicy::CLIENT_HOLD_MS - 1;
+  assert(held.next(lastHeld + aqua::ChannelSearchPolicy::DWELL_MS - 1, false, 11, 1) == 0);
+  assert(held.next(lastHeld + aqua::ChannelSearchPolicy::DWELL_MS, false, 11, 1) == 12);
+  // Finding the gateway, or the client leaving, resets the hold for the next outage.
+  assert(held.next(2000000, true, 4, 1) == 0 && held.next(2000001, false, 4, 1) == 0);
+  assert(held.next(2000001 + aqua::ChannelSearchPolicy::CLIENT_HOLD_MS - 1, false, 4, 1) == 0);
 }
 void checkLocalControlInput() {
   const auto baseline = settings;

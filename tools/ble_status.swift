@@ -163,7 +163,7 @@ final class Runner: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
     func handleInfo(_ data: Data) {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let proto = obj["protocol"] as? Int, proto == 1,
+              let proto = obj["protocol"] as? Int, proto == 2, (obj["auth"] as? String) == "hmac-sha256",
               let mf = obj["maxFrame"] as? Int, (20...180).contains(mf),
               let req = obj["requestLimit"] as? Int, (1...2048).contains(req),
               let resp = obj["responseLimit"] as? Int, (1...6144).contains(resp),
@@ -186,7 +186,10 @@ final class Runner: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         requestTimer?.invalidate()
         requestTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in self?.fail("A GET /api/state tranzakció túllépte a 60 másodperces határidőt.") }
         let body: [String: String] = ["method":"GET", "path":"/api/state", "form":""]
-        guard let payload = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]), payload.count <= maxRequest, payload.count <= 2048 else { fail("Az állapotkérés mérete érvénytelen."); return }
+        // Protocol 2: reads need no key. The 64-character MAC field is all zeros (unsigned).
+        guard let json = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else { fail("Az állapotkérés nem készült el."); return }
+        let payload = Data(String(repeating: "0", count: 64).utf8) + json
+        guard payload.count <= maxRequest, payload.count <= 2048 else { fail("Az állapotkérés mérete érvénytelen."); return }
         send(payload)
     }
     func send(_ payload: Data) {

@@ -77,7 +77,7 @@ A terrárium már nem tart folyamatos router-kapcsolatot, mert ez melegítette a
 
 Közben az ESP-NOW (szalag) és a BLE változatlanul működik, a világítást ez nem érinti. A szándékos Wi-Fi-szünet nem számít kimaradásnak: nincs helyreállító újraindítás, és a szalag nem nyitja meg a tartalék hotspotját (a master ilyenkor „hálózat rendben”-nek jelenti magát, ha van beállított Wi-Fi).
 
-Egyéb rádiós/hő csökkentés: a CPU 80 MHz-en jár (korábban 160), a BLE-hirdetés kb. másodpercenként történik (korábban a NimBLE alapértelmezett 30–60 ms-e), és a hirdetés csak a változatlan, 5 másodpercenkénti csomagot frissíti.
+Egyéb rádiós/hő csökkentés: a CPU 80 MHz-en jár (korábban 160), a BLE-hirdetés 250–300 ms-onként történik (korábban a NimBLE alapértelmezett 30–60 ms-e; az 1 s-os próba túl lassúnak bizonyult, a friss állapot csak 1–1,5 percenként ért át), és a hirdetés csak a változatlan, 5 másodpercenkénti csomagot frissíti.
 
 **Amit ez nem szüntet meg:** az ESP-NOW miatt a rádió vevője folyamatosan figyel. Ennek csökkentése (ébrenléti ablakok) a protokoll átszervezését igényli, külön terv és mérés kell hozzá.
 
@@ -89,3 +89,9 @@ Az oldal a **https://led-control-terrarium1.web.app/** címen érhető el (Fireb
 - `/terrarium.html`, `/led-strip.html`: vezérlés (PIN, mód, program, óra, karbantartás).
 - **Egyszerre egy kapcsolat:** a lámpa csatlakoztatott telefon mellett nem hirdet, ezért amíg az egyik lámpát vezérled, annak a kártyája az áttekintőn elhallgat; a másik lámpáé tovább él, ha külön böngészőlapon nyitva marad.
 - A régi, `chatgpt.site` alatti oldal a PIN-es protokollt beszéli, a 1.5.0-s lámpákkal nem működik.
+
+### Mérés, 2026. november 26. (terrárium az ablakos firmware-rel)
+
+- A Wi-Fi-ablak 10 perc után tervezetten bezárult; a LAN-elérés megszűnt, az ESP-NOW és a BLE tovább ment.
+- A chiphőmérséklet az ablak bezárulása előtt és után is 74–78 °C volt 77 %-os fényerőnél. A szalag (router nélkül, 160 MHz) ugyanekkor 69–78 °C-ot mért 98 %-on. **A lapka melegét nem a Wi-Fi és nem a CPU adja**, hanem valószínűleg a lámpa háza és a LED-meghajtók. Ellenőrzés: éjszakai napló, amikor az AUTO 0 %-on tartja a fényt.
+- A szalag a terrárium újraindulása után a 11-es csatornán ragadt (a terrárium a 4-esen), mert a tartalék hotspotja rögzítette a rádiót. Javítás: a csatornakeresés a hotspotot is viszi, és egy csatlakozott kliens legfeljebb 10 percig tarthatja vissza (`ChannelSearchPolicy::CLIENT_HOLD_MS`). A szalagon csak az új firmware után él.
