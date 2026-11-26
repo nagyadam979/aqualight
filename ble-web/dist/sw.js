@@ -1,6 +1,6 @@
 'use strict';
-const CACHE = 'aqualight-ble-d717a146bb6bb263';
-const ASSETS = ['./', './index.html', './led-strip.html', './ble_transport.js', './manifest.webmanifest', './led-strip.webmanifest', './icon.svg'];
+const CACHE = 'aqualight-ble-5bf1c25df5f481af';
+const ASSETS = ['./', './index.html', './terrarium.html', './led-strip.html', './ble_transport.js', './aqua_broadcast.js', './overview.js', './manifest.webmanifest', './led-strip.webmanifest', './icon.svg'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
 });

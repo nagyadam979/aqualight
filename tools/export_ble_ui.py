@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export the existing terrarium and LED-strip UIs as an offline-capable BLE-only web app.
+"""Export the overview page plus the terrarium and LED-strip UIs as an offline-capable BLE-only web app.
 
 This writes static UI assets only. Pairing PINs, device identifiers, hardware
 state and credentials are never read by the exporter or cached by the worker.
@@ -42,20 +42,21 @@ if ('serviceWorker' in navigator) window.addEventListener('load', () => {
 </script>
 '''
     manifest = {
-        "name": "AquaLight · terrárium", "short_name": "AquaLight", "lang": "hu",
+        "name": "AquaLight", "short_name": "AquaLight", "lang": "hu",
         "start_url": "./", "scope": "./", "display": "standalone",
         "background_color": "#0b1116", "theme_color": "#0b1116",
         "icons": [{"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}],
     }
     output.mkdir(parents=True, exist_ok=True)
     for channels, filename, other, label in [
-        (2, "index.html", "led-strip.html", "led-szallag · 1 csatorna"),
-        (1, "led-strip.html", "index.html", "terrárium · 2 csatorna"),
+        (2, "terrarium.html", "led-strip.html", "led-szallag · 1 csatorna"),
+        (1, "led-strip.html", "terrarium.html", "terrárium · 2 csatorna"),
     ]:
         page = assets.render_asset(source, "INDEX_HTML", channels, "led-control").decode("utf-8")
         target_head = head if channels == 2 else head.replace('manifest.webmanifest', 'led-strip.webmanifest')
         page = page.replace("</head>", target_head + "</head>", 1)
-        switch = f'<p class="subtle">Másik vezérlő: <a href="./{other}">{label}</a>. Váltás előtt mentsd a programot, hogy a szerkesztés megmaradjon.</p>'
+        switch = (f'<p class="subtle"><a href="./">← Áttekintés: mindkét lámpa élő állapota</a> · Másik vezérlő: <a href="./{other}">{label}</a>. '
+                  'Váltás előtt mentsd a programot, hogy a szerkesztés megmaradjon.</p>')
         page = page.replace('<p id="bleOfflineReady"', switch + '<p id="bleOfflineReady"', 1)
         page = page.replace("</body>", worker_registration + "</body>", 1)
         (output / filename).write_text(page, encoding="utf-8")
@@ -63,12 +64,16 @@ if ('serviceWorker' in navigator) window.addEventListener('load', () => {
     strip_manifest = {**manifest, "name": "AquaLight · led-szallag", "short_name": "led-szallag", "start_url": "./led-strip.html"}
     (output / "led-strip.webmanifest").write_text(json.dumps(strip_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (output / "icon.svg").write_text(ICON, encoding="utf-8")
-    shutil.copyfile(ROOT / "ble-web/ble_transport.js", output / "ble_transport.js")
-    public_files = ["index.html", "led-strip.html", "ble_transport.js", "manifest.webmanifest", "led-strip.webmanifest", "icon.svg"]
+    # The root page is the overview: both lamps' passive status, and links to each control page.
+    shutil.copyfile(ROOT / "ble-web/overview.html", output / "index.html")
+    for name in ("ble_transport.js", "aqua_broadcast.js", "overview.js"):
+        shutil.copyfile(ROOT / "ble-web" / name, output / name)
+    public_files = ["index.html", "terrarium.html", "led-strip.html", "ble_transport.js", "aqua_broadcast.js", "overview.js",
+                    "manifest.webmanifest", "led-strip.webmanifest", "icon.svg"]
     digest = hashlib.sha256(b"".join((output / name).read_bytes() for name in public_files)).hexdigest()[:16]
     worker = ''''use strict';
 const CACHE = 'aqualight-ble-__HASH__';
-const ASSETS = ['./', './index.html', './led-strip.html', './ble_transport.js', './manifest.webmanifest', './led-strip.webmanifest', './icon.svg'];
+const ASSETS = ['./', './index.html', './terrarium.html', './led-strip.html', './ble_transport.js', './aqua_broadcast.js', './overview.js', './manifest.webmanifest', './led-strip.webmanifest', './icon.svg'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
 });

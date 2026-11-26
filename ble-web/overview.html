@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1116">
+<title>AquaLight · áttekintés</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1116;--panel:#141e25;--line:#293740;--text:#eff5f7;--muted:#91a4af;--warm:#d898f4;--cool:#81cdec;--mint:#80c6ad;--danger:#ff9e98;--radius:22px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 12% 0%,#46342220,transparent 42%),radial-gradient(ellipse at 95% 20%,#21516a1c,transparent 45%),var(--bg);color:var(--text);font-size:15px;line-height:1.5;min-width:300px}
+main{max-width:720px;margin:0 auto;padding:22px 16px 40px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:0}
+.lead{color:var(--muted);margin:0 0 18px}
+.card{background:linear-gradient(145deg,#19252d,#141e25);border:1px solid var(--line);border-radius:var(--radius);padding:19px;margin-bottom:16px}
+.head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.pill{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.pill.live{color:var(--mint);border-color:#80c6ad66}.pill.stale{color:var(--danger);border-color:#ff9e9866}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:12px 0}
+dt{color:var(--muted)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.big{font-size:30px;font-weight:600;line-height:1.1}
+.row{display:flex;gap:12px;flex-wrap:wrap;margin:6px 0 2px}.row>div{flex:1 1 120px}
+.row small{display:block;color:var(--muted);font-size:12px}
+.warm{color:var(--warm)}.cool{color:var(--cool)}.bad{color:var(--danger)}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.btn{font:inherit;color:var(--text);background:#202d35;border:1px solid var(--line);border-radius:14px;padding:9px 16px;text-decoration:none;cursor:pointer;display:inline-block}
+.btn.primary{background:#d4e8e8;color:#122027;border-color:#d4e8e8}
+.btn[disabled]{opacity:.45;cursor:default}
+.note{color:var(--muted);font-size:13px;margin:10px 0 0}
+.stale-values{opacity:.55}
+#unsupported{color:var(--danger);margin-bottom:14px}
+</style>
+</head>
+<body>
+<main>
+  <h1>AquaLight</h1>
+  <p class="lead">Mindkét lámpa élő állapota kapcsolódás nélkül. A vezérléshez nyisd meg a lámpa saját oldalát.</p>
+  <p id="unsupported" hidden>A figyeléshez Android Chrome (vagy Chrome asztali gépen) és HTTPS-en megnyitott oldal szükséges.</p>
+
+  <section class="card" id="card-terrarium" data-prefix="AquaTerrarium" data-control="./terrarium.html">
+    <div class="head"><h2>Terrárium · 2 csatorna</h2><span class="pill" data-role="pill">Nincs kiválasztva</span></div>
+    <div data-role="values" hidden>
+      <div class="row">
+        <div><span class="big" data-role="temperature">—</span><small>hőmérséklet</small></div>
+        <div><span class="big" data-role="humidity">—</span><small>páratartalom</small></div>
+      </div>
+      <dl>
+        <dt>Mód</dt><dd data-role="mode">—</dd>
+        <dt>Kimenet</dt><dd><span class="warm" data-role="warm">—</span><span class="cool" data-role="cool"></span></dd>
+        <dt>Állapot</dt><dd data-role="health">—</dd>
+        <dt>Lapka hőmérséklete</dt><dd data-role="chip">—</dd>
+        <dt>Üzemidő</dt><dd data-role="uptime">—</dd>
+        <dt>Jel</dt><dd data-role="rssi">—</dd>
+      </dl>
+    </div>
+    <p class="note" data-role="note">Válaszd ki a terráriumot egyszer, utána az oldal figyeli.</p>
+    <div class="actions">
+      <button class="btn primary" data-role="choose">Eszköz kiválasztása és figyelés</button>
+      <a class="btn" data-role="control">Vezérlés →</a>
+    </div>
+  </section>
+
+  <section class="card" id="card-strip" data-prefix="Aqua szalag" data-control="./led-strip.html">
+    <div class="head"><h2>LED-szalag · 1 csatorna</h2><span class="pill" data-role="pill">Nincs kiválasztva</span></div>
+    <div data-role="values" hidden>
+      <div class="row">
+        <div><span class="big" data-role="temperature">—</span><small>hőmérséklet</small></div>
+        <div><span class="big" data-role="humidity">—</span><small>páratartalom</small></div>
+      </div>
+      <dl>
+        <dt>Mód</dt><dd data-role="mode">—</dd>
+        <dt>Kimenet</dt><dd><span class="warm" data-role="warm">—</span><span class="cool" data-role="cool"></span></dd>
+        <dt>Állapot</dt><dd data-role="health">—</dd>
+        <dt>Lapka hőmérséklete</dt><dd data-role="chip">—</dd>
+        <dt>Üzemidő</dt><dd data-role="uptime">—</dd>
+        <dt>Jel</dt><dd data-role="rssi">—</dd>
+      </dl>
+    </div>
+    <p class="note" data-role="note">Válaszd ki a szalagot egyszer, utána az oldal figyeli.</p>
+    <div class="actions">
+      <button class="btn primary" data-role="choose">Eszköz kiválasztása és figyelés</button>
+      <a class="btn" data-role="control">Vezérlés →</a>
+    </div>
+  </section>
+
+  <p class="note">A lámpa csak akkor hirdeti az állapotát, ha éppen nincs telefon csatlakoztatva hozzá. Ha a vezérlő oldalon kapcsolódsz egy lámpához, annak a kártyája itt elhallgat, amíg le nem bontod a kapcsolatot. A „lapka hőmérséklete” a vezérlőchip melegedését mutatja, nem a levegőét.</p>
+  <p class="note" id="offlineReady">Az oldal az első betöltés után internet nélkül is megnyitható.</p>
+</main>
+<script src="./aqua_broadcast.js"></script>
+<script src="./overview.js"></script>
+<script>
+if ('serviceWorker' in navigator) window.addEventListener('load', () => {
+  navigator.serviceWorker.register('./sw.js').catch(() => {
+    const note = document.getElementById('offlineReady');
+    if (note) note.textContent = 'Az offline felület még nem készült el; a következő megnyitáshoz internet szükséges.';
+  });
+});
+</script>
+</body>
+</html>

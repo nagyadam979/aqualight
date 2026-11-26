@@ -385,7 +385,16 @@ async function exportTests() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aqualight-ble-web-'));
   try {
     execFileSync('python3', ['tools/export_ble_ui.py', '--output', directory], {cwd: __dirname});
-    const page = fs.readFileSync(path.join(directory, 'index.html'), 'utf8');
+    // The root page is the overview of both lamps; each lamp has its own control page.
+    const overviewPage = fs.readFileSync(path.join(directory, 'index.html'), 'utf8');
+    assert.match(overviewPage, /id="card-terrarium"/); assert.match(overviewPage, /id="card-strip"/);
+    assert.match(overviewPage, /data-prefix="AquaTerrarium"/); assert.match(overviewPage, /data-prefix="Aqua szalag"/);
+    assert.match(overviewPage, /data-control="\.\/terrarium\.html"/); assert.match(overviewPage, /data-control="\.\/led-strip\.html"/);
+    assert.match(overviewPage, /src="\.\/aqua_broadcast\.js"/); assert.match(overviewPage, /src="\.\/overview\.js"/);
+    assert.doesNotMatch(overviewPage, /ble_transport|AquaBleTransport/, 'the overview never connects to a lamp');
+    assert.doesNotMatch(fs.readFileSync(path.join(directory, 'overview.js'), 'utf8') + fs.readFileSync(path.join(directory, 'aqua_broadcast.js'), 'utf8'),
+      /\.gatt\b|connect\(|writeValue|startNotifications/, 'passive code only');
+    const page = fs.readFileSync(path.join(directory, 'terrarium.html'), 'utf8');
     assert.match(page, /window\.AQUA_BLE_MODE = true/);
     assert.match(page, /id="graph"/); assert.match(page, /id="saveProgram"/); assert.match(page, /id="bleConnect"/);
     assert.match(page, /id="bleKeyInput"/); assert.match(page, /id="bleKeySave"/); assert.match(page, /id="bleKeyClear"/);
@@ -393,7 +402,8 @@ async function exportTests() {
     assert.doesNotMatch(page, /(?:passkey|pin)\s*[:=]\s*['"]?\d{6}/i);
     const stripPage = fs.readFileSync(path.join(directory, 'led-strip.html'), 'utf8');
     assert.match(page, /data-channels="2"/); assert.match(stripPage, /data-channels="1"/);
-    assert.match(page, /href=".\/led-strip.html"/); assert.match(stripPage, /href=".\/index.html"/);
+    assert.match(page, /href=".\/led-strip.html"/); assert.match(stripPage, /href=".\/terrarium.html"/);
+    assert.match(page, /href="\.\/">← Áttekintés/); assert.match(stripPage, /href="\.\/">← Áttekintés/);
     assert.match(stripPage, /window\.AQUA_BLE_MODE = true/);
     assert.doesNotMatch(stripPage, /#localAccessSection\s*[,\{]/);
     assert.match(stripPage, /id="maintenanceApName"/);
@@ -403,7 +413,7 @@ async function exportTests() {
     const stripManifest = JSON.parse(fs.readFileSync(path.join(directory, 'led-strip.webmanifest'), 'utf8'));
     assert.equal(stripManifest.start_url, './led-strip.html'); assert.match(stripManifest.name, /led-szallag/);
     assert.match(stripPage, /href=".\/led-strip.webmanifest"/);
-    assert.equal(manifest.start_url, './'); assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.start_url, './'); assert.equal(manifest.display, 'standalone'); assert.equal(manifest.name, 'AquaLight');
     const worker = fs.readFileSync(path.join(directory, 'sw.js'), 'utf8'), handlers = {}, added = [], matched = [];
     const self = {location: {origin: 'https://aqualight.test'}, registration: {scope: 'https://aqualight.test/pilot/'},
       addEventListener: (name, callback) => handlers[name] = callback, skipWaiting: async () => {}, clients: {claim: async () => {}}};
@@ -411,7 +421,7 @@ async function exportTests() {
     vm.runInNewContext(worker, {self, URL, caches: {open: async () => cache, keys: async () => [], delete: async () => {}}, fetch: async () => ({network: true})});
     let pending;
     handlers.install({waitUntil: promise => pending = promise}); await pending;
-    assert.ok(added.includes('./index.html') && added.includes('./ble_transport.js') && added.includes('./led-strip.html'));
+    for (const asset of ['./index.html', './terrarium.html', './led-strip.html', './ble_transport.js', './aqua_broadcast.js', './overview.js']) assert.ok(added.includes(asset), asset);
     assert.ok(added.every(asset => !asset.includes('/api/') && !asset.includes('state')));
     for (const [url, method, allowed] of [
       ['https://aqualight.test/pilot/index.html', 'GET', true],
