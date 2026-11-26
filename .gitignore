@@ -69,3 +69,5 @@ config.local.*
 *.local.yml
 *.local.toml
 platformio_override.ini
+
+/.firebase/
