@@ -26,8 +26,9 @@ ESP32-C3 SuperMini terráriumvilágítás teljes spektrumú (lila, kék + piros)
 
 Az 1.4.0 USB-n a terráriumra került. A normál firmware-ben a BLE a Wi-Fi/webfelület és az ESP-NOW mellett fut. Az automata világítás, a mérés és a mentett beállítások megmaradnak. A korábbi BLE-only pilot külön profilként marad elérhető.
 
-- [Terrárium, két csatorna](https://aqualight-ble-20261118.info302269.chatgpt.site/): válaszd az **AquaTerrarium** eszközt.
-- [LED-szalag, egy csatorna](https://aqualight-ble-20261118.info302269.chatgpt.site/led-strip.html): válaszd az **Aqua szalag** eszközt. A szalagon az 1.4.3 OTA-n telepítve, az ismételt OTA és az AUTO újraindulás utáni folytatása ellenőrizve.
+- [Áttekintés, mindkét lámpa élő állapota](https://led-control-terrarium1.web.app/): kapcsolódás nélkül mutatja a terrárium és a szalag hirdetett állapotát (hőmérséklet, páratartalom, mód, kimenet, jelzők, chiphőmérséklet). A lámpák kártyáiról nyílik a vezérlés.
+- [Terrárium vezérlése, két csatorna](https://led-control-terrarium1.web.app/terrarium.html): válaszd az **AquaTerrarium** eszközt.
+- [LED-szalag vezérlése, egy csatorna](https://led-control-terrarium1.web.app/led-strip.html): válaszd az **Aqua szalag** eszközt.
 
 **Előkészítve (1.5.0, még nincs telepítve):** a BLE 2. protokollja elhagyja a PIN-es rendszerpárosítást; az állapot szabadon olvasható, a parancsokat az oldal egy 128 bites vezérlőkulccsal írja alá. A bevezetés sorrendje kötött, lásd [BLE 2. protokoll](docs/BLE-PROTOKOLL-2.md). Az alábbi leírás a jelenleg telepített 1.4.x működését írja le.
 

@@ -80,3 +80,12 @@ Közben az ESP-NOW (szalag) és a BLE változatlanul működik, a világítást 
 Egyéb rádiós/hő csökkentés: a CPU 80 MHz-en jár (korábban 160), a BLE-hirdetés kb. másodpercenként történik (korábban a NimBLE alapértelmezett 30–60 ms-e), és a hirdetés csak a változatlan, 5 másodpercenkénti csomagot frissíti.
 
 **Amit ez nem szüntet meg:** az ESP-NOW miatt a rádió vevője folyamatosan figyel. Ennek csökkentése (ébrenléti ablakok) a protokoll átszervezését igényli, külön terv és mérés kell hozzá.
+
+## Közzététel és áttekintő oldal
+
+Az oldal a **https://led-control-terrarium1.web.app/** címen érhető el (Firebase Hosting, `terrarium1` projekt, `led-control-terrarium1` oldal; a `firebase.json` csak ezt az oldalt célozza, a projekt többi erőforrását és a BeeScale oldalát nem érinti). Közzététel: `python3 tools/export_ble_ui.py` majd `firebase deploy --only hosting --project terrarium1`.
+
+- `/` **áttekintés:** mindkét lámpa hirdetett állapota kapcsolódás nélkül. Mindkét lámpát egyszer ki kell választani (`watchAdvertisements()`); ahol a böngésző engedi (`getDevices()`), a következő megnyitáskor magától folytatja.
+- `/terrarium.html`, `/led-strip.html`: vezérlés (PIN, mód, program, óra, karbantartás).
+- **Egyszerre egy kapcsolat:** a lámpa csatlakoztatott telefon mellett nem hirdet, ezért amíg az egyik lámpát vezérled, annak a kártyája az áttekintőn elhallgat; a másik lámpáé tovább él, ha külön böngészőlapon nyitva marad.
+- A régi, `chatgpt.site` alatti oldal a PIN-es protokollt beszéli, a 1.5.0-s lámpákkal nem működik.
