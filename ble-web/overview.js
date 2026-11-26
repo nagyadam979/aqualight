@@ -23,8 +23,10 @@
   // Everything the card shows, derived from the watcher state. `single` hides the cool channel.
   function view(watcher, single) {
     if (!watcher.supported) return {pill: 'Nem támogatott', pillClass: '', values: null, note: 'Ez a böngésző nem tud Bluetooth-eszközt figyelni.'};
+    if (!watcher.canWatch) return {pill: 'Chrome-beállítás kell', pillClass: 'stale', values: null, blocked: true,
+      note: root.AquaBroadcast.FLAG_HINT + ' A vezérlés enélkül is működik.'};
     if (!watcher.watching) return {pill: 'Nincs kiválasztva', pillClass: '', values: null,
-      note: 'Válaszd ki a lámpát egyszer, utána az oldal figyeli.'};
+      note: watcher.lastError || 'Válaszd ki a lámpát egyszer, utána az oldal figyeli.'};
     const last = watcher.last;
     if (!last) return {pill: 'Várakozás…', pillClass: '', values: null,
       note: 'Még nem érkezett hirdetés. Ha a lámpához éppen csatlakoztatva van egy telefon, az nem hirdet.'};
@@ -58,16 +60,13 @@
         part('cool').textContent = v.values.cool;
       }
       part('choose').textContent = watcher.watching ? 'Másik eszköz kiválasztása' : 'Eszköz kiválasztása és figyelés';
+      part('choose').disabled = !!v.blocked;
+      if (part('chooseAll')) part('chooseAll').disabled = !!v.blocked;
     };
     watcher.addEventListener('update', render);
     watcher.addEventListener('state', render);
-    const choose = all => async () => {
-      try { await watcher.choose(all); }
-      catch (error) {
-        if (error && error.name === 'NotFoundError') return; // The user closed the chooser.
-        part('note').hidden = false; part('note').textContent = (error && error.message) || 'A figyelés nem indult el.';
-      }
-    };
+    // Errors are kept by the watcher (lastError) so the periodic render shows them.
+    const choose = all => async () => { try { await watcher.choose(all); } catch { render(); } };
     part('choose').addEventListener('click', choose(false));
     if (part('chooseAll')) part('chooseAll').addEventListener('click', choose(true));
     options.setInterval(render, 1000); // Keeps "N mp" and the stale state current.

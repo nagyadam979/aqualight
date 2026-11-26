@@ -9,6 +9,7 @@
   const SERVICE = 'a9f00001-7e2a-4d76-9c43-819d9b3b6a10';
   const COMPANY_ID = 0xFFFF, PAYLOAD = 12;
   const MODES = ['off', 'manual', 'auto', 'unknown'];
+  const FLAG_HINT = 'A hirdetések figyeléséhez a Chrome-ban be kell kapcsolni: chrome://flags/#enable-experimental-web-platform-features → Enabled, majd a Chrome újraindítása.';
 
   // `data` is the manufacturer data WITHOUT the 2-byte company ID (Web Bluetooth
   // keys it by company ID), as a DataView or Uint8Array. Returns null if invalid.
@@ -38,7 +39,10 @@
       this.namePrefix = options.namePrefix;
       this.bluetooth = options.bluetooth || (root.navigator && root.navigator.bluetooth);
       this.now = options.now || (() => Date.now());
-      this.device = null; this.last = null; this.watching = false;
+      this.device = null; this.last = null; this.watching = false; this.lastError = '';
+      // watchAdvertisements() is still behind chrome://flags/#enable-experimental-web-platform-features.
+      const proto = root.BluetoothDevice && root.BluetoothDevice.prototype;
+      this.canWatch = options.canWatch !== undefined ? options.canWatch : !!(proto && typeof proto.watchAdvertisements === 'function');
       this.onAdvertisement = event => this.receive(event);
     }
     get supported() { return !!(this.bluetooth && typeof this.bluetooth.requestDevice === 'function'); }
@@ -48,10 +52,18 @@
     // all: list every nearby device (diagnostic / workaround for an empty filtered list).
     async choose(all = false) {
       if (!this.supported) throw new Error('Ehhez Android Chrome és HTTPS-en megnyitott oldal szükséges.');
-      const device = await this.bluetooth.requestDevice(all
+      if (!this.canWatch) throw new Error(FLAG_HINT);
+      let device;
+      try {
+        device = await this.bluetooth.requestDevice(all
         ? {acceptAllDevices: true, optionalManufacturerData: [COMPANY_ID]}
-        : {filters: [{services: [SERVICE], namePrefix: this.namePrefix}], optionalManufacturerData: [COMPANY_ID]});
-      await this.attach(device);
+          : {filters: [{services: [SERVICE], namePrefix: this.namePrefix}], optionalManufacturerData: [COMPANY_ID]});
+        await this.attach(device);
+        this.lastError = '';
+      } catch (error) {
+        if (!error || error.name !== 'NotFoundError') { this.lastError = (error && error.message) || 'A figyelés nem indult el.'; this.emit('state'); }
+        throw error;
+      }
     }
 
     // Devices the user already picked on an earlier visit (where the browser allows it).
@@ -60,7 +72,7 @@
       let devices;
       try { devices = await this.bluetooth.getDevices(); } catch { return false; }
       const device = (devices || []).find(d => typeof d.name === 'string' && d.name.startsWith(this.namePrefix));
-      if (!device) return false;
+      if (!device || !this.canWatch) return false;
       try { await this.attach(device); return true; } catch { return false; }
     }
 
@@ -99,6 +111,6 @@
     ageSeconds() { return this.last ? Math.max(0, Math.round((this.now() - this.last.at) / 1000)) : null; }
   }
 
-  root.AquaBroadcast = {SERVICE, COMPANY_ID, decode, BroadcastWatcher};
+  root.AquaBroadcast = {SERVICE, COMPANY_ID, FLAG_HINT, decode, BroadcastWatcher};
   if (typeof module !== 'undefined' && module.exports) module.exports = root.AquaBroadcast;
 })(typeof window !== 'undefined' ? window : globalThis);

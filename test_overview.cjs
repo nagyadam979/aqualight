@@ -41,7 +41,7 @@ async function watcherTests() {
   let now = 1000, requested = [];
   const device = new FakeDevice('AquaTerrarium');
   const bluetooth = {requestDevice: async options => { requested.push(options); return device; }};
-  const watcher = new BroadcastWatcher({namePrefix: 'AquaTerrarium', bluetooth, now: () => now});
+  const watcher = new BroadcastWatcher({namePrefix: 'AquaTerrarium', bluetooth, now: () => now, canWatch: true});
   assert.equal(watcher.supported, true); assert.equal(watcher.ageSeconds(), null);
   await watcher.choose();
   // The company ID must be requested or Chrome hides the manufacturer data.
@@ -73,19 +73,19 @@ async function watcherTests() {
 
   // Resume: previously granted devices are picked by name; failures are quiet.
   const granted = new FakeDevice('Aqua szalag'), terrarium = new FakeDevice('AquaTerrarium');
-  const resumable = new BroadcastWatcher({namePrefix: 'Aqua szalag', now: () => now,
+  const resumable = new BroadcastWatcher({namePrefix: 'Aqua szalag', now: () => now, canWatch: true,
     bluetooth: {requestDevice() {}, getDevices: async () => [terrarium, granted]}});
   assert.equal(await resumable.resume(), true); assert.equal(granted.watched, 1); assert.equal(terrarium.watched, 0);
   assert.equal(await new BroadcastWatcher({namePrefix: 'zzz', bluetooth: {requestDevice() {}, getDevices: async () => [granted]}}).resume(), false);
   assert.equal(await new BroadcastWatcher({namePrefix: 'x', bluetooth: {requestDevice() {}}}).resume(), false, 'getDevices unavailable');
   assert.equal(await new BroadcastWatcher({namePrefix: 'x', bluetooth: {requestDevice() {}, getDevices: async () => { throw new Error('no'); }}}).resume(), false);
-  assert.equal(await new BroadcastWatcher({namePrefix: 'Aqua', bluetooth: {requestDevice() {}, getDevices: async () => [new FakeDevice('Aqua x', {failWatch: true})]}}).resume(), false);
+  assert.equal(await new BroadcastWatcher({namePrefix: 'Aqua', canWatch: true, bluetooth: {requestDevice() {}, getDevices: async () => [new FakeDevice('Aqua x', {failWatch: true})]}}).resume(), false);
 }
 
 function viewTests() {
   let now = 0;
   const device = new FakeDevice('AquaTerrarium');
-  const watcher = new BroadcastWatcher({namePrefix: 'AquaTerrarium', now: () => now, bluetooth: {requestDevice: async () => device}});
+  const watcher = new BroadcastWatcher({namePrefix: 'AquaTerrarium', now: () => now, bluetooth: {requestDevice: async () => device}, canWatch: true});
   assert.equal(overview.view(new BroadcastWatcher({namePrefix: 'x', bluetooth: null}), false).pill, 'Nem támogatott');
   assert.equal(overview.view(watcher, false).pill, 'Nincs kiválasztva');
   return watcher.choose().then(() => {
@@ -107,7 +107,24 @@ function viewTests() {
   });
 }
 
+async function flagTests() {
+  // Without the Chrome flag watchAdvertisements() does not exist: say so up front, never open the chooser.
+  let asked = 0;
+  const blocked = new BroadcastWatcher({namePrefix: 'AquaTerrarium', canWatch: false, bluetooth: {requestDevice: async () => { ++asked; }}});
+  const v = overview.view(blocked, false);
+  assert.equal(v.blocked, true); assert.match(v.note, /enable-experimental-web-platform-features/); assert.match(v.note, /vezérlés enélkül is működik/);
+  await assert.rejects(blocked.choose(), /enable-experimental-web-platform-features/); assert.equal(asked, 0);
+  assert.equal(await new BroadcastWatcher({namePrefix: 'Aqua szalag', canWatch: false, bluetooth: {requestDevice() {}, getDevices: async () => [new FakeDevice('Aqua szalag')]}}).resume(), false);
+  // Errors survive the once-a-second re-render; closing the chooser is not an error.
+  const failing = new BroadcastWatcher({namePrefix: 'AquaTerrarium', canWatch: true, bluetooth: {requestDevice: async () => new FakeDevice('AquaTerrarium', {failWatch: true})}});
+  await assert.rejects(failing.choose(), /watch failed/);
+  assert.equal(overview.view(failing, false).note, 'watch failed'); assert.equal(overview.view(failing, false).note, 'watch failed');
+  const closed = new BroadcastWatcher({namePrefix: 'AquaTerrarium', canWatch: true, bluetooth: {requestDevice: async () => { const e = new Error('x'); e.name = 'NotFoundError'; throw e; }}});
+  await assert.rejects(closed.choose()); assert.equal(closed.lastError, '');
+}
+
 (async () => {
+  await flagTests();
   decodeTests(); await watcherTests(); await viewTests();
   assert.equal(overview.uptimeText(59), '0 p'); assert.equal(overview.uptimeText(3661), '1 ó 1 p'); assert.match(overview.uptimeText(65400), /körbefordulhat/);
   console.log('PASS overview: firmware-vector decode and rejects, requested company ID, watcher attach/replace/stop/resume/failures, live/stale/invalid rendering');
