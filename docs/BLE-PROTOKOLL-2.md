@@ -33,3 +33,32 @@ Az új oldal az 1.4.x firmware-rel nem tud kommunikálni (a „régi, PIN-es fir
    A fájl `0600` jogosultságú, a kulcsot a parancs nem írja ki. Megnyitás után töröld.
 
 A régi `passkey` mezőt csak akkor töröld, ha mindkét eszköz már 1.5.0-t futtat.
+
+## Állapot-hirdetés (broadcast) és Mac-es naplózó
+
+Állapot (2026. november 26.): a forrás és a tesztek készen vannak, a firmware mindhárom profilra lefordul. **Eszközön még nem igazolt**, a Mac-es naplózót valódi hirdetéssel még nem próbáltuk.
+
+A lámpa a scan response-ban, a név mellett 13 bájt gyártói adatot hirdet (`src/ble_broadcast.h`, cég-azonosító `0xFFFF`, 5 másodpercenként frissítve). Kapcsolat, kulcs és Wi-Fi nélkül olvasható:
+
+| Bájt | Tartalom |
+|---|---|
+| 0–1 | cég-azonosító `0xFFFF` |
+| 2 | formátum (1) |
+| 3 | jelzők: óra érvényes, szenzor ok, PWM ok, tároló ok; a 4–5. biten a mód (0 OFF, 1 kézi, 2 AUTO) |
+| 4–5 | üzemidő másodpercben (16 bit, 65536 mp után körbefordul) |
+| 6–7 | hőmérséklet, 0,01 °C (`0x8000` = nincs érvényes mérés) |
+| 8–9 | páratartalom, 0,01 % (`0xFFFF` = nincs érvényes mérés) |
+| 10–11 | meleg és hideg csatorna kimenete, % |
+| 12 | az utolsó szenzormintától eltelt idő mp-ben (255 = még nem volt) |
+
+A 31 bájtos scan response miatt az eszköznevek 14 karakterre rövidültek: **Aqua terrarium** és **Aqua szalag**. A napi görbe nem fér bele, az továbbra is kapcsolaton olvasható. **Kapcsolódott telefon mellett a lámpa nem hirdet**, ilyenkor a napló „gapSec” hézagot jelez.
+
+Mac-es naplózó (csak figyel, sosem kapcsolódik, így nem foglalja el a lámpa egyetlen kapcsolati helyét):
+
+```sh
+swiftc -O tools/ble_log.swift -o /tmp/ble_log
+/tmp/ble_log --output diagnostics/ble-log.jsonl          # Ctrl+C-ig fut
+/tmp/ble_log --decode ffff012f740e040a660d322802         # egy csomag dekódolása, Bluetooth nélkül
+```
+
+Soronként egy JSON. Új sor készül, ha a mód, a mérés, a kimenet vagy valamelyik jelző változik, 60 másodpercenként (`--every`) életjelként, 30 másodpercnél hosszabb kimaradás után (`gapSec`), és ha az üzemidő visszafelé ugrik (`resetSuspected`, a körbefordulás kizárva). A terminálnak Bluetooth-engedély kell. Egy éjszakai futtatáshoz használj `caffeinate -i`-t, hogy a gép ne aludjon el.

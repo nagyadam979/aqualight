@@ -45,7 +45,7 @@ for token in ("pollBle(now)", "pollMesh(now)", "server.handleClient()", "updateN
 production_transport_gate = re.search(r"const bool transportHealthy\s*=\s*([^;]+);", production_loop).group(1)
 assert production_transport_gate.strip() == "serverStarted && maintenance::localOtaReady() && blelink::ready()"
 assert "bleClientValidated" not in production_transport_gate and "connected()" not in production_transport_gate, "Production validation must not wait for a phone"
-assert "AquaLight terrarium" in production_setup and "AquaLight LED-szalag" in production_setup
+assert "Aqua terrarium" in production_setup and "Aqua szalag" in production_setup
 for state in (preprocess(region("String buildState()", "\nvoid sendState()"), True),
               preprocess(region("String buildState()", "\nvoid sendState()"), False, True)):
     assert "blelink::ready()" in state and "blelink::connected()" in state
@@ -69,7 +69,13 @@ assert "WiFi." not in ble_state + ble_usb and "boardlink::counters()" not in ble
 ble_poll = region("void pollBle(", "\n#endif")
 for forbidden_path in ("/api/wifi", "/api/peer/", "/api/update"):
     assert forbidden_path not in ble_poll, f"Unexpected Bluetooth command admission: {forbidden_path}"
-ble_admission = region("bool admittedBleMutation(", "\nvoid pollBle(")
+# The status packet is published from the owner loop with a 5 s cadence and
+# needs no connection, key or Wi-Fi.
+broadcast = region("void publishBleBroadcast(", "\nvoid pollBle(")
+assert "blelink::setBroadcast(packet, sizeof(packet))" in broadcast and "blebroadcast::encode(" in broadcast
+assert "< 5000" in broadcast and "WiFi." not in broadcast and "authenticated" not in broadcast
+assert re.search(r"void pollBle\(uint32_t now\) \{\s*blelink::tick\(now\);\s*publishBleBroadcast\(now\);", source)
+ble_admission = region("bool admittedBleMutation(", "\n// Status for passive listeners")
 assert "/api/maintenance/ap" in preprocess(ble_admission, False, True)
 assert "/api/maintenance/ap" not in preprocess(ble_admission, True)
 assert "admittedBleMutation(path->valuestring)" in ble_poll
@@ -110,7 +116,7 @@ health_gate = re.search(r"const bool healthy\s*=\s*([^;]+);", ble_loop).group(1)
 assert "blelink::ready()" in transport_gate and "bleClientValidated" in transport_gate
 assert "ledota::poll(healthy)" in ble_loop
 
-production = region("bool flatBleEnvelope(", "\nvoid pollBle(")
+production = region("bool flatBleEnvelope(", "\n// Status for passive listeners")
 CHECKS = r'''
 #include <cassert>
 #include <cstdio>

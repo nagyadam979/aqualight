@@ -154,9 +154,11 @@ class NimBLEService {public:std::vector<NimBLECharacteristic*> chars;
  void addCharacteristic(NimBLECharacteristic*c){chars.push_back(c);}
  NimBLECharacteristic*createCharacteristic(const char*u,uint32_t p,uint16_t max){auto*c=new NimBLECharacteristic(u,p,max);addCharacteristic(c);return c;}
 };
-class NimBLEAdvertisementData {public:uint8_t flags=0;std::string service,name;
+class NimBLEAdvertisementData {public:uint8_t flags=0;std::string service,name,manufacturer;size_t used=0;
+ bool fits(size_t n){if(used+2+n>31)return false;used+=2+n;return true;}
  bool setFlags(uint8_t f){flags=f;return true;}bool addServiceUUID(const char*u){service=u;return true;}
- bool setName(const std::string&n){name=n;return true;}
+ bool setName(const std::string&n){if(!fits(n.size()))return false;name=n;return true;}
+ bool setManufacturerData(const uint8_t*p,size_t n){if(!fits(n))return false;manufacturer.assign(reinterpret_cast<const char*>(p),n);return true;}
 };
 class NimBLEServer {public:NimBLEServerCallbacks* callbacks=nullptr;NimBLEService*service=nullptr;unsigned disconnections=0;uint8_t connectedCount=0;NimBLEConnInfo peerInfo;bool disconnectOkay=true,advertiseOnDisconnectValue=false;
  ~NimBLEServer(){delete service;}
@@ -236,6 +238,8 @@ int main(){
  Config c;c.channels=2;c.name="AquaLight-Test";c.commandKey=key;c.version="1.4.0-ble";
  Config bad=c;bad.commandKey=nullptr;assert(!begin(bad));bad=c;bad.commandKey=zero;assert(!begin(bad));
  bad=c;bad.version="bad\"json";assert(!begin(bad));
+ bad=c;bad.name="123456789012345";assert(!begin(bad)); // Name + status packet must fit the scan response.
+ static const uint8_t early[blebroadcast::MANUFACTURER_SIZE]={};assert(!setBroadcast(early,sizeof(early))); // Not started yet.
  NimBLEDevice::failInit=true;assert(!begin(c)&&!ready()&&!queue);NimBLEDevice::failInit=false;
  assert(begin(c)&&ready()&&!connected()&&queue->cap==4);
  assert(!NimBLEDevice::bonding&&!NimBLEDevice::mitm&&!NimBLEDevice::sc&&!ble_hs_cfg.sm_sc_only&&NimBLEDevice::passkey==0); // No OS pairing requested.
@@ -414,6 +418,20 @@ int main(){
  poll(9000);
  assert(adv.startCalls==beforeRaceStarts&&adv.stopCalls==0);
  adv.afterScanResponse=nullptr;s->connectedCount=0;
+ // Status broadcast: stored by the owner task, pushed with the next refresh
+ // next to the name; oversize or empty data is refused and keeps the old one.
+ adv.started=true;poll(20000);
+ blebroadcast::Snapshot snapshot;snapshot.sensorOk=true;snapshot.temperature=25.64f;snapshot.humidity=34.3f;snapshot.mode=2;
+ uint8_t packet[blebroadcast::MANUFACTURER_SIZE];blebroadcast::encode(snapshot,packet);
+ assert(setBroadcast(packet,sizeof(packet)));
+ poll(24999);assert(adv.scanResponse.manufacturer.empty()); // Not before the refresh interval.
+ poll(25000);assert(adv.scanResponse.manufacturer[3]==char(0x22)); // Sensor ok + auto.
+ assert(adv.scanResponse.name=="AquaLight-Test"&&adv.scanResponse.manufacturer.size()==blebroadcast::MANUFACTURER_SIZE);
+ assert(std::memcmp(adv.scanResponse.manufacturer.data(),packet,blebroadcast::MANUFACTURER_SIZE)==0);
+ assert(!setBroadcast(nullptr,sizeof(packet))&&!setBroadcast(packet,0));
+ uint8_t tooLong[blebroadcast::MANUFACTURER_SIZE+2]={};assert(!setBroadcast(tooLong,sizeof(tooLong))); // Would overflow 31 bytes.
+ snapshot.mode=1;blebroadcast::encode(snapshot,packet);assert(setBroadcast(packet,sizeof(packet)));
+ poll(30000);assert(adv.scanResponse.manufacturer[3]==char(0x12)); // Sensor ok + manual.
  NimBLEDevice::deinit(true);vQueueDelete(queue);
  std::puts("PASS BLE adapter: no OS pairing, per-connection nonce, HMAC accept/reject/cross-connection replay, fresh TX handle, idle slot release/wrap/retry, MTU/INFO, paced maximum request, bounded queue/RX/TX, finite backpressure, generation guards and payload-safe advertising recovery");
 }

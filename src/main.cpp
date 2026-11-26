@@ -1389,8 +1389,33 @@ bool admittedBleMutation(const char* path) {
   return false;
 }
 
+// Status for passive listeners (no connection or key needed), refreshed with
+// the 5 s sensor cadence. See ble_broadcast.h for the byte layout.
+void publishBleBroadcast(uint32_t now) {
+  static uint32_t last = 0;
+  static bool published = false;
+  if (published && static_cast<uint32_t>(now - last) < 5000) return;
+  published = true; last = now;
+  const auto sample = aqua::sampling::snapshot();
+  const auto output = outputSnapshot();
+  time_t epoch; tm local = {};
+  blebroadcast::Snapshot snapshot;
+  snapshot.clockValid = readClock(epoch, local);
+  snapshot.sensorOk = sample.okay; snapshot.pwmOk = pwmOk; snapshot.storageOk = storageOk;
+  snapshot.mode = static_cast<uint8_t>(settings.mode);
+  snapshot.uptimeSeconds = static_cast<uint32_t>(uptimeMs / 1000);
+  snapshot.temperature = sample.temperature; snapshot.humidity = sample.humidity;
+  snapshot.warm = output.warm; snapshot.cool = output.cool;
+  snapshot.sampled = sample.sampled;
+  snapshot.sampleAgeSeconds = sample.sampled ? static_cast<uint32_t>(millis() - sample.sampleAt) / 1000 : 0;
+  uint8_t packet[blebroadcast::MANUFACTURER_SIZE];
+  blebroadcast::encode(snapshot, packet);
+  blelink::setBroadcast(packet, sizeof(packet));
+}
+
 void pollBle(uint32_t now) {
   blelink::tick(now);
+  publishBleBroadcast(now);
   static char payload[blelink::REQUEST_LIMIT + 1];
   size_t length = 0; uint16_t id = 0; bool authenticated = false;
   if (!blelink::receiveRequest(payload, sizeof(payload), &length, &id, &authenticated)) return;
@@ -1604,7 +1629,7 @@ void setup() {
   if (!sensorHistoryMounted || !sensorHistoryQueue) Serial.println("[HISTORY] Sensor logging unavailable.");
 #endif
 #if LED_BLE_ENABLED
-  const char* bleName = LED_CHANNELS == 2 ? "AquaLight terrarium" : "AquaLight LED-szalag";
+  const char* bleName = LED_CHANNELS == 2 ? "Aqua terrarium" : "Aqua szalag";
   const bool bleReady = blelink::begin({LED_CHANNELS, bleconfig::commandKey, bleName, LED_CONTROL_VERSION});
   Serial.printf("[BLE] %s.\n", bleReady ? "ready" : "initialization failed");
 #endif

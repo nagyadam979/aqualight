@@ -1,5 +1,6 @@
 #pragma once
 #include "ble_protocol.h"
+#include "ble_broadcast.h"
 
 namespace blelink {
 constexpr const char* SERVICE_UUID = "a9f00001-7e2a-4d76-9c43-819d9b3b6a10";
@@ -31,6 +32,11 @@ bool receiveRequest(char* destination, size_t capacity, size_t* length, uint16_t
 // Only after receiveRequest, on the same connection, before its 10 s deadline.
 // Copies JSON immediately; accepted notification is not application delivery.
 bool reply(uint16_t id, const char* json, size_t length);
+// Publishes blebroadcast::encode() output in the scan response, next to the
+// name. Owner task only. Takes effect on the next advertising refresh (at most
+// ADVERTISING_RETRY_MS later); no advertising runs while a client is connected.
+// Returns false, keeping the previous data, if it does not fit.
+bool setBroadcast(const uint8_t* manufacturerData, size_t length);
 bool connected();  // Physical connection; commands additionally need a valid MAC.
 bool ready();
 bool advertising();  // Actual stack advertising state, not the startup flag.

@@ -25,7 +25,7 @@ NimBLEServer* server = nullptr;
 NimBLECharacteristic* tx = nullptr;
 bool initialized = false;
 uint8_t channels = 0;
-char version[25] = {};
+char version[25] = {}, deviceName[25] = {};
 std::atomic<uint32_t> generation{0}, drops{0}, connects{0}, disconnects{0};
 std::atomic<uint16_t> handle{NO_HANDLE}, frameLimit{20}, rejectHandle{NO_HANDLE};
 std::atomic<bool> subscribed{false};
@@ -116,7 +116,7 @@ class InfoCallbacks final : public NimBLECharacteristicCallbacks {
 bool begin(const Config& config) {
   if (initialized) return true;
   if ((config.channels != 1 && config.channels != 2) || !config.commandKey ||
-      !config.name || !*config.name || std::strlen(config.name) > 24 || !config.version || std::strlen(config.version) > 24) return false;
+      !config.name || !*config.name || std::strlen(config.name) > blebroadcast::MAX_NAME_LENGTH || !config.version || std::strlen(config.version) > 24) return false;
   for (const char* p = config.version; *p; ++p)
     if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '_')) return false;
   NimBLEAdvertisementData nextAdvertisementPayload, nextScanResponsePayload;
@@ -128,7 +128,7 @@ bool begin(const Config& config) {
   uint8_t any = 0;
   for (size_t i = 0; i < KEY_SIZE; ++i) any |= config.commandKey[i];
   if (!any) return false;  // An all-zero key is a missing key.
-  channels = config.channels; std::strcpy(version, config.version);
+  channels = config.channels; std::strcpy(version, config.version); std::strcpy(deviceName, config.name);
   std::memcpy(commandKey, config.commandKey, KEY_SIZE);
   queue = xQueueCreate(4, sizeof(Incoming)); if (!queue) return false;
   if (!NimBLEDevice::init(config.name)) { vQueueDelete(queue); queue = nullptr; return false; }
@@ -214,6 +214,13 @@ void tick(uint32_t now) {
   Frame frameOut;
   if (protocol.prepare(frameOut, frameLimit.load(), now) && generation.load() == protocol.generation())
     protocol.sent(tx->notify(frameOut.data, frameOut.length, ownerHandle), now);
+}
+bool setBroadcast(const uint8_t* data, size_t length) {
+  if (!initialized || !data || !length) return false;
+  NimBLEAdvertisementData next;
+  if (!next.setName(deviceName) || !next.setManufacturerData(data, length)) return false;
+  scanResponsePayload = next;
+  return true;
 }
 bool receiveRequest(char* dst, size_t capacity, size_t* length, uint16_t* id, bool* authenticated) {
   if (!initialized || !authenticated || !sync()) return false;
