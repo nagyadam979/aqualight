@@ -34,7 +34,7 @@ html[data-channels="1"]{--warm:#f3ba72}html[data-channels="1"] .graphlegend,html
     <div class="brand"><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 30 30" fill="none"><path d="M7 14a8 8 0 0 1 16 0" stroke="#f3ba72" stroke-width="1.7"/><path d="M4 19c4-4 7 4 11 0s7 4 11 0M7 24c3-3 5 3 8 0s5 3 8 0" stroke="#81cdec" stroke-width="1.7" stroke-linecap="round"/></svg></span>AquaLight</div>
     <div class="topright"><span id="connection" class="connection" role="status"><span class="dot"></span><span id="connectionText">Kapcsolódás</span></span><button class="iconbtn" id="settingsShortcut" aria-label="Beállítások megnyitása" title="Beállítások"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h16M4 17h16M8 4v6M16 14v6" stroke-linecap="round"/></svg></button></div>
   </header>
-  <section id="bleConnectionPanel" class="panel" aria-label="Bluetooth-kapcsolat" hidden><div class="panelhead"><h2>Bluetooth-kapcsolat</h2></div><p id="bleStatus" role="status">A méréshez és vezérléshez csatlakozz a terráriumhoz.</p><div class="programactions"><button type="button" class="btn primary" id="bleConnect">Csatlakozás</button><button type="button" class="btn" id="bleDisconnect" disabled>Kapcsolat bontása</button></div><p class="subtle">Android Chrome szükséges. Rendszerszintű párosítás nincs: az állapot PIN nélkül is olvasható, a parancsokat az oldal a PIN-ből levezetett kulccsal írja alá.</p><p id="bleKeyStatus" class="subtle" role="status"></p><div class="programactions"><input type="password" id="bleKeyInput" autocomplete="off" spellcheck="false" maxlength="40" inputmode="text" placeholder="PIN" aria-label="PIN"><button type="button" class="btn" id="bleKeySave">PIN mentése</button><button type="button" class="btn" id="bleKeyClear">PIN törlése</button></div><p class="subtle"><a href="./">← Áttekintés: mindkét lámpa élő állapota</a> · Másik vezérlő: <a href="./led-strip.html">led-szallag · 1 csatorna</a>. Váltás előtt mentsd a programot, hogy a szerkesztés megmaradjon.</p><p id="bleOfflineReady" class="subtle">Az offline felület előkészítése folyamatban.</p></section>
+  <section id="bleConnectionPanel" class="panel" aria-label="Bluetooth-kapcsolat" hidden><div class="panelhead"><h2>Bluetooth-kapcsolat</h2></div><p id="bleStatus" role="status">A méréshez és vezérléshez csatlakozz a terráriumhoz.</p><div class="programactions"><button type="button" class="btn primary" id="bleConnect">Csatlakozás</button><button type="button" class="btn" id="bleConnectAll" title="Ha a lámpa nem jelenik meg a listában">Nem látszik? Keresés szűrő nélkül</button><button type="button" class="btn" id="bleDisconnect" disabled>Kapcsolat bontása</button></div><p class="subtle">Android Chrome szükséges. Rendszerszintű párosítás nincs: az állapot PIN nélkül is olvasható, a parancsokat az oldal a PIN-ből levezetett kulccsal írja alá.</p><p id="bleKeyStatus" class="subtle" role="status"></p><div class="programactions"><input type="password" id="bleKeyInput" autocomplete="off" spellcheck="false" maxlength="40" inputmode="text" placeholder="PIN" aria-label="PIN"><button type="button" class="btn" id="bleKeySave">PIN mentése</button><button type="button" class="btn" id="bleKeyClear">PIN törlése</button></div><p class="subtle"><a href="./">← Áttekintés: mindkét lámpa élő állapota</a> · Másik vezérlő: <a href="./led-strip.html">led-szallag · 1 csatorna</a>. Váltás előtt mentsd a programot, hogy a szerkesztés megmaradjon.</p><p id="bleOfflineReady" class="subtle">Az offline felület előkészítése folyamatban.</p></section>
   <div class="heading"><div><p class="eyebrow">A fény napi ritmusa</p><h1 id="deviceName">terrárium</h1></div><div class="clockblock"><div id="clock" class="clock">--:--</div><div id="clockLabel" class="clocklabel">Az eszköz ideje</div></div></div>
   <section class="sensors" aria-label="Élő mérések">
     <div class="sensor" id="temperatureCard"><div class="sensor-label"><svg viewBox="0 0 20 20" fill="none" stroke-width="1.5"><path d="M7 11.5V5a3 3 0 0 1 6 0v6.5a5 5 0 1 1-6 0Z"/><path d="M10 7v7" stroke-linecap="round"/></svg>Hőmérséklet</div><div class="sensor-value"><span id="temperature">—</span><small>°C</small></div><div class="sensor-note" id="temperatureNote">Várakozás a mérésre</div></div>
@@ -186,12 +186,12 @@ function mutate(path, data, allowed = null) {
   writeChain = task.catch(() => {});
   return task;
 }
-async function connectBle() {
+async function connectBle(all = false) {
   if (!bleMode || bleConnecting || window.AquaBleTransport.connected) return;
   const session = ++bleSessionRevision;
   bleConnecting = true; text('bleStatus', 'Vezérlő kiválasztása és kapcsolódás…'); updateControls();
   try {
-    const info = await window.AquaBleTransport.connect(single ? 1 : 2);
+    const info = await window.AquaBleTransport.connect(single ? 1 : 2, {all: all === true});
     if (session !== bleSessionRevision) return;
     if (info.channels !== (single ? 1 : 2)) { window.AquaBleTransport.disconnect(); text('bleStatus', 'Másik vezérlőt választottál. Ehhez az oldalhoz ' + (single ? 'az egycsatornás led-szallag' : 'a kétcsatornás terrárium') + ' szükséges.'); return; }
     const state = await refresh(true);
@@ -217,7 +217,7 @@ function setupBle() {
   for (const id of ['networkSettings', 'firmwareUpdateSection', 'localAccessSection', 'meshSection']) $(id).hidden = true;
   if (!window.AquaBleTransport || !window.AquaBleTransport.supported) {
     text('bleStatus', 'A Bluetooth-kezeléshez Android Chrome és HTTPS-en megnyitott oldal szükséges.');
-    $('bleConnect').disabled = true;
+    $('bleConnect').disabled = true; $('bleConnectAll').disabled = true;
     return;
   }
   const transport = window.AquaBleTransport;
@@ -242,7 +242,8 @@ function setupBle() {
     }
     updateControls();
   });
-  $('bleConnect').addEventListener('click', connectBle);
+  $('bleConnect').addEventListener('click', () => connectBle(false));
+  $('bleConnectAll').addEventListener('click', () => connectBle(true));
   $('bleDisconnect').addEventListener('click', () => window.AquaBleTransport.disconnect());
 }
 function canControlManually() {
@@ -284,6 +285,7 @@ function updateControls() {
   $('quickClock').disabled = !online;
   $('saveWifi').disabled = !online || !!(latest && latest.mesh && latest.mesh.role === 'slave' && latest.mesh.peerOnline === false);
   $('bleConnect').disabled = !bleMode || !window.AquaBleTransport || !window.AquaBleTransport.supported || bleConnecting || window.AquaBleTransport.connected;
+  $('bleConnectAll').disabled = $('bleConnect').disabled;
   $('bleDisconnect').disabled = !bleMode || !(window.AquaBleTransport && (window.AquaBleTransport.connected || bleConnecting));
   $('startMaintenanceAp').disabled = !online || maintenanceApPending || maintenanceKind(latest) === '';
   $('removeSelected').disabled = !!drag || !selectedPoint() || draft[activeCurve].length <= 2;

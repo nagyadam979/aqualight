@@ -220,6 +220,11 @@ async function protocolTests() {
   const legacy = fixture({protocol: 1, auth: undefined, nonce: undefined});
   await assert.rejects(legacy.transport.connect(), /régi, PIN-es firmware/);
 
+  // Unfiltered search lists every device but still asks for access to the lamp service.
+  const unfiltered = fixture(); await unfiltered.transport.connect(2, {all: true});
+  assert.deepEqual(unfiltered.owner.choices[0], {acceptAllDevices: true, optionalServices: [UUIDS.service]});
+  assert.equal(unfiltered.transport.connected, true); unfiltered.transport.disconnect();
+
   // Cross-checked vector shared with the C++ adapter test and Python hmac.
   const vector = fixture(); await vector.transport.connect(); vector.transport.nextId = 0x0102;
   await vector.transport.request('/api/mode', {mode: 'auto'});

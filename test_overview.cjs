@@ -47,6 +47,8 @@ async function watcherTests() {
   // The company ID must be requested or Chrome hides the manufacturer data.
   assert.deepEqual(requested[0], {filters: [{services: [SERVICE], namePrefix: 'AquaTerrarium'}], optionalManufacturerData: [0xFFFF]});
   assert.equal(watcher.watching, true); assert.equal(device.watched, 1);
+  await watcher.choose(true);
+  assert.deepEqual(requested[1], {acceptAllDevices: true, optionalManufacturerData: [0xFFFF]}, 'unfiltered search');
   const updates = []; watcher.addEventListener('update', () => updates.push(watcher.last.status.temperature));
   device.advertise(TYPICAL); assert.deepEqual(updates, [25.64]);
   assert.equal(watcher.last.rssi, -66); assert.equal(watcher.last.name, 'AquaTerrarium');

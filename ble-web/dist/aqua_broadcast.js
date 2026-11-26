@@ -45,12 +45,12 @@
     emit(type) { this.dispatchEvent(new Event(type)); }
 
     // Must run inside a user gesture (button click).
-    async choose() {
+    // all: list every nearby device (diagnostic / workaround for an empty filtered list).
+    async choose(all = false) {
       if (!this.supported) throw new Error('Ehhez Android Chrome és HTTPS-en megnyitott oldal szükséges.');
-      const device = await this.bluetooth.requestDevice({
-        filters: [{services: [SERVICE], namePrefix: this.namePrefix}],
-        optionalManufacturerData: [COMPANY_ID]
-      });
+      const device = await this.bluetooth.requestDevice(all
+        ? {acceptAllDevices: true, optionalManufacturerData: [COMPANY_ID]}
+        : {filters: [{services: [SERVICE], namePrefix: this.namePrefix}], optionalManufacturerData: [COMPANY_ID]});
       await this.attach(device);
     }
 

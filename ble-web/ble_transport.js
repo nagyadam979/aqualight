@@ -144,7 +144,9 @@
       this.failSession(new Error('A Bluetooth-kapcsolat bontva. A parancsokat nem küldjük újra.'));
     }
 
-    async connect(expectedChannels) {
+    // options.all: list every nearby device instead of filtering by the lamp
+    // service. A diagnostic and workaround when the filtered list stays empty.
+    async connect(expectedChannels, options = {}) {
       if (!this.supported) throw new Error('Ehhez Android Chrome és HTTPS-en megnyitott oldal szükséges.');
       if (this.connecting) throw new Error('A Bluetooth-kapcsolódás már folyamatban van.');
       if (this.connected) return this.info;
@@ -156,7 +158,9 @@
       try {
         // requestDevice is called before the first await, inside the button's
         // user gesture. Protocol 2 needs no OS pairing.
-        const device = await this.bluetooth.requestDevice({filters: [{services: [UUIDS.service]}]});
+        const device = await this.bluetooth.requestDevice(options.all
+          ? {acceptAllDevices: true, optionalServices: [UUIDS.service]}
+          : {filters: [{services: [UUIDS.service]}]});
         current();
         this.device = device;
         device.addEventListener('gattserverdisconnected', this.onDisconnected);

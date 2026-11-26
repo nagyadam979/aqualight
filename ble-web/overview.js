@@ -61,13 +61,15 @@
     };
     watcher.addEventListener('update', render);
     watcher.addEventListener('state', render);
-    part('choose').addEventListener('click', async () => {
-      try { await watcher.choose(); }
+    const choose = all => async () => {
+      try { await watcher.choose(all); }
       catch (error) {
         if (error && error.name === 'NotFoundError') return; // The user closed the chooser.
         part('note').hidden = false; part('note').textContent = (error && error.message) || 'A figyelés nem indult el.';
       }
-    });
+    };
+    part('choose').addEventListener('click', choose(false));
+    if (part('chooseAll')) part('chooseAll').addEventListener('click', choose(true));
     options.setInterval(render, 1000); // Keeps "N mp" and the stale state current.
     render();
     return render;
