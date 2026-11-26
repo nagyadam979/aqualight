@@ -45,7 +45,7 @@ for token in ("pollBle(now)", "pollMesh(now)", "server.handleClient()", "updateN
 production_transport_gate = re.search(r"const bool transportHealthy\s*=\s*([^;]+);", production_loop).group(1)
 assert production_transport_gate.strip() == "serverStarted && maintenance::localOtaReady() && blelink::ready()"
 assert "bleClientValidated" not in production_transport_gate and "connected()" not in production_transport_gate, "Production validation must not wait for a phone"
-assert "Aqua terrarium" in production_setup and "Aqua szalag" in production_setup
+assert "AquaTerrarium" in production_setup and "Aqua szalag" in production_setup
 for state in (preprocess(region("String buildState()", "\nvoid sendState()"), True),
               preprocess(region("String buildState()", "\nvoid sendState()"), False, True)):
     assert "blelink::ready()" in state and "blelink::connected()" in state

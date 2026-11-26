@@ -788,6 +788,18 @@ String meshJson() {
 #endif
 }
 
+// ESP32-C3 on-chip temperature in °C, or NAN. This is the die temperature, not
+// the air; it also shows how hard the radio and CPU are working. Cached for 5 s
+// and read only from the main loop task (the sensor driver is not reentrant).
+float chipTemperatureC() {
+  static uint32_t readAt = 0;
+  static float value = NAN;
+  static bool have = false;
+  const uint32_t now = millis();
+  if (!have || static_cast<uint32_t>(now - readAt) >= 5000) { value = temperatureRead(); readAt = now; have = true; }
+  return value;
+}
+
 String buildState() {
   const auto sample = aqua::sampling::snapshot();
   const auto output = outputSnapshot();
@@ -809,6 +821,7 @@ String buildState() {
   state += ",\"temperature\":"; state += sample.okay ? String(sample.temperature, 2) : "null";
   state += ",\"humidity\":"; state += sample.okay ? String(sample.humidity, 2) : "null";
   state += ",\"sensorAgeSec\":"; state += sample.sampled ? String(static_cast<uint32_t>(millis() - sample.sampleAt) / 1000) : "null";
+  state += ",\"chipTemperature\":"; { const float chip = chipTemperatureC(); state += std::isfinite(chip) ? String(chip, 1) : String("null"); }
   state += ",\"clockValid\":"; state += clockValid ? "true" : "false";
   state += ",\"epoch\":"; state += clockValid ? String(static_cast<unsigned long long>(epoch)) : "0";
   state += ",\"localTime\":"; state += jsonString(localTime);
@@ -1407,6 +1420,7 @@ void publishBleBroadcast(uint32_t now) {
   snapshot.temperature = sample.temperature; snapshot.humidity = sample.humidity;
   snapshot.warm = output.warm; snapshot.cool = output.cool;
   snapshot.sampled = sample.sampled;
+  snapshot.chipTemperature = chipTemperatureC();
   snapshot.sampleAgeSeconds = sample.sampled ? static_cast<uint32_t>(millis() - sample.sampleAt) / 1000 : 0;
   uint8_t packet[blebroadcast::MANUFACTURER_SIZE];
   blebroadcast::encode(snapshot, packet);
@@ -1629,7 +1643,7 @@ void setup() {
   if (!sensorHistoryMounted || !sensorHistoryQueue) Serial.println("[HISTORY] Sensor logging unavailable.");
 #endif
 #if LED_BLE_ENABLED
-  const char* bleName = LED_CHANNELS == 2 ? "Aqua terrarium" : "Aqua szalag";
+  const char* bleName = LED_CHANNELS == 2 ? "AquaTerrarium" : "Aqua szalag";
   const bool bleReady = blelink::begin({LED_CHANNELS, bleconfig::commandKey, bleName, LED_CONTROL_VERSION});
   Serial.printf("[BLE] %s.\n", bleReady ? "ready" : "initialization failed");
 #endif

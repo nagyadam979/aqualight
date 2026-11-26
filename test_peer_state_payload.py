@@ -68,6 +68,7 @@ struct {
   uint32_t getMinFreeHeap() { return 75000; }
 } ESP;
 int64_t esp_timer_get_time() { return 3500000000000; }
+float temperatureRead() { return loaded ? 58.35f : 41.0f; }
 uint32_t millis() { return loaded ? 3500000000 : 5; }
 
 constexpr bool MASTER = LED_CHANNELS == 2;

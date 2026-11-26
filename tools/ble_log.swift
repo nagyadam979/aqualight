@@ -16,7 +16,7 @@ import CoreBluetooth
 
 private let serviceID = CBUUID(string: "a9f00001-7e2a-4d76-9c43-819d9b3b6a10")
 private let companyID: UInt16 = 0xFFFF
-private let payloadSize = 11
+private let payloadSize = 12
 
 struct Failure: Error { let message: String; init(_ m: String) { message = m } }
 
@@ -27,11 +27,13 @@ struct Status: Equatable {
     var temperature: Double?, humidity: Double?
     var warm: Int, cool: Int
     var sensorAgeSec: Int?
+    var chipTemperature: Int?  // ESP32-C3 die temperature, whole °C
 
     // Everything except the two counters that change on every packet.
     func sameState(as other: Status) -> Bool {
         var a = self, b = other
         a.uptimeSec = 0; b.uptimeSec = 0; a.sensorAgeSec = nil; b.sensorAgeSec = nil
+        a.chipTemperature = nil; b.chipTemperature = nil  // Drifts constantly; kept in each logged line.
         return a == b
     }
     var json: [String: Any] {
@@ -41,6 +43,7 @@ struct Status: Equatable {
             "temperature": temperature.map { $0 as Any } ?? NSNull(),
             "humidity": humidity.map { $0 as Any } ?? NSNull(),
             "sensorAgeSec": sensorAgeSec.map { $0 as Any } ?? NSNull(),
+            "chipTemperature": chipTemperature.map { $0 as Any } ?? NSNull(),
         ]
         result["format"] = 1
         return result
@@ -64,7 +67,8 @@ func decode(_ data: Data) -> Status? {
         temperature: t == Int16.min ? nil : Double(t) / 100,
         humidity: h == 0xFFFF ? nil : Double(h) / 100,
         warm: Int(p[8]), cool: Int(p[9]),
-        sensorAgeSec: p[10] == 255 ? nil : Int(p[10]))
+        sensorAgeSec: p[10] == 255 ? nil : Int(p[10]),
+        chipTemperature: p[11] == 255 ? nil : Int(p[11]) - 40)
 }
 
 func hexData(_ text: String) -> Data? {

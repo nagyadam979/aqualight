@@ -67,7 +67,7 @@ final class Runner: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     init(_ options: Options) {
         self.options = options
-        requestedName = options.channels == 2 ? "Aqua terrarium" : "Aqua szalag"
+        requestedName = options.channels == 2 ? "AquaTerrarium" : "Aqua szalag"
         super.init()
         central = CBCentralManager(delegate: self, queue: .main,
             options: [CBCentralManagerOptionShowPowerAlertKey: false])

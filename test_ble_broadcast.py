@@ -17,22 +17,26 @@ CASES = [
     # name, field assignments, expected decode
     ("typical",
      "s.clockValid=true;s.sensorOk=true;s.pwmOk=true;s.storageOk=true;s.mode=2;s.uptimeSeconds=3700;"
-     "s.temperature=25.64f;s.humidity=34.3f;s.warm=50.4f;s.cool=39.6f;s.sampled=true;s.sampleAgeSeconds=2;",
+     "s.temperature=25.64f;s.humidity=34.3f;s.warm=50.4f;s.cool=39.6f;s.sampled=true;s.sampleAgeSeconds=2;s.chipTemperature=41.4f;",
      {"clockValid": True, "sensorOk": True, "pwmOk": True, "storageOk": True, "mode": "auto", "uptimeSec": 3700,
-      "temperature": 25.64, "humidity": 34.3, "warm": 50, "cool": 40, "sensorAgeSec": 2, "format": 1}),
+      "temperature": 25.64, "humidity": 34.3, "warm": 50, "cool": 40, "sensorAgeSec": 2, "chipTemperature": 41, "format": 1}),
     ("no sensor, nothing known",
      "s.mode=0;s.temperature=99;s.humidity=99;s.warm=0;s.cool=0;",
      {"clockValid": False, "sensorOk": False, "pwmOk": False, "storageOk": False, "mode": "off", "uptimeSec": 0,
-      "temperature": None, "humidity": None, "warm": 0, "cool": 0, "sensorAgeSec": None, "format": 1}),
+      "temperature": None, "humidity": None, "warm": 0, "cool": 0, "sensorAgeSec": None, "chipTemperature": None, "format": 1}),
     ("negative temperature, manual, clamps",
      "s.sensorOk=true;s.mode=1;s.uptimeSeconds=70000;s.temperature=-12.345f;s.humidity=120;s.warm=250;s.cool=-3;"
-     "s.sampled=true;s.sampleAgeSeconds=9999;",
+     "s.sampled=true;s.sampleAgeSeconds=9999;s.chipTemperature=300;",
      {"clockValid": False, "sensorOk": True, "pwmOk": False, "storageOk": False, "mode": "manual", "uptimeSec": 70000 % 65536,
-      "temperature": -12.35, "humidity": 100.0, "warm": 100, "cool": 0, "sensorAgeSec": 254, "format": 1}),
+      "temperature": -12.35, "humidity": 100.0, "warm": 100, "cool": 0, "sensorAgeSec": 254, "chipTemperature": 214, "format": 1}),
     ("non-finite readings are not published",
      "s.sensorOk=true;s.mode=7;s.temperature=NAN;s.humidity=INFINITY;s.warm=NAN;s.sampled=true;",
      {"clockValid": False, "sensorOk": True, "pwmOk": False, "storageOk": False, "mode": "unknown", "uptimeSec": 0,
-      "temperature": None, "humidity": None, "warm": 0, "cool": 0, "sensorAgeSec": 0, "format": 1}),
+      "temperature": None, "humidity": None, "warm": 0, "cool": 0, "sensorAgeSec": 0, "chipTemperature": None, "format": 1}),
+    ("chip temperature clamps low",
+     "s.chipTemperature=-50;",
+     {"clockValid": False, "sensorOk": False, "pwmOk": False, "storageOk": False, "mode": "off", "uptimeSec": 0,
+      "temperature": None, "humidity": None, "warm": 0, "cool": 0, "sensorAgeSec": None, "chipTemperature": -40, "format": 1}),
 ]
 
 PROGRAM = r'''
@@ -46,7 +50,7 @@ static void emit(const Snapshot& s) {
   std::printf("\n");
 }
 int main() {
-  static_assert(PAYLOAD_SIZE == 11 && MANUFACTURER_SIZE == 13);
+  static_assert(PAYLOAD_SIZE == 12 && MANUFACTURER_SIZE == 14);
   // Name AD + manufacturer AD must fit the 31-byte scan response.
   static_assert(2 + MAX_NAME_LENGTH + MANUFACTURER_AD_SIZE == SCAN_RESPONSE_LIMIT);
 '''
@@ -65,10 +69,10 @@ def main():
         packets = subprocess.check_output([str(temp / "case")], text=True).split()
         assert len(packets) == len(CASES)
         # Fixed layout checked byte by byte for the first case.
-        assert packets[0] == "ffff01" "2f" "740e" "040a" "660d" "32" "28" "02", packets[0]
+        assert packets[0] == "ffff01" "2f" "740e" "040a" "660d" "32" "28" "02" "51", packets[0]
         for packet in packets:
-            assert len(packet) == 26 and packet.startswith("ffff01")
-        assert packets[1][6:8] == "00" and packets[1][12:16] == "0080" and packets[1][16:20] == "ffff" and packets[1][24:26] == "ff"
+            assert len(packet) == 28 and packet.startswith("ffff01")
+        assert packets[1][6:8] == "00" and packets[1][12:16] == "0080" and packets[1][16:20] == "ffff" and packets[1][24:28] == "ffff"
 
         swiftc = shutil.which("swiftc")
         if not swiftc:
@@ -84,7 +88,7 @@ def main():
                         packets[0][:20] + "65" + packets[0][22:]):  # wrong length, company, format, warm=101
                 result = subprocess.run([str(binary), "--decode", bad], capture_output=True, text=True)
                 assert result.returncode != 0, bad
-        print("PASS BLE broadcast: 13-byte manufacturer data layout, clamps/invalid markers, "
+        print("PASS BLE broadcast: 14-byte manufacturer data layout, clamps/invalid markers, "
               "31-byte scan-response budget" + ("" if not swiftc else ", Swift decoder agrees with the C++ encoder"))
 
 

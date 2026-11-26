@@ -38,7 +38,7 @@ A régi `passkey` mezőt csak akkor töröld, ha mindkét eszköz már 1.5.0-t f
 
 Állapot (2026. november 26.): a forrás és a tesztek készen vannak, a firmware mindhárom profilra lefordul. **Eszközön még nem igazolt**, a Mac-es naplózót valódi hirdetéssel még nem próbáltuk.
 
-A lámpa a scan response-ban, a név mellett 13 bájt gyártói adatot hirdet (`src/ble_broadcast.h`, cég-azonosító `0xFFFF`, 5 másodpercenként frissítve). Kapcsolat, kulcs és Wi-Fi nélkül olvasható:
+A lámpa a scan response-ban, a név mellett 14 bájt gyártói adatot hirdet (`src/ble_broadcast.h`, cég-azonosító `0xFFFF`, 5 másodpercenként frissítve). Kapcsolat, kulcs és Wi-Fi nélkül olvasható:
 
 | Bájt | Tartalom |
 |---|---|
@@ -50,15 +50,18 @@ A lámpa a scan response-ban, a név mellett 13 bájt gyártói adatot hirdet (`
 | 8–9 | páratartalom, 0,01 % (`0xFFFF` = nincs érvényes mérés) |
 | 10–11 | meleg és hideg csatorna kimenete, % |
 | 12 | az utolsó szenzormintától eltelt idő mp-ben (255 = még nem volt) |
+| 13 | az ESP32-C3 beépített (lapka-)hőmérője, egész °C + 40 (255 = nem elérhető) |
 
-A 31 bájtos scan response miatt az eszköznevek 14 karakterre rövidültek: **Aqua terrarium** és **Aqua szalag**. A napi görbe nem fér bele, az továbbra is kapcsolaton olvasható. **Kapcsolódott telefon mellett a lámpa nem hirdet**, ilyenkor a napló „gapSec” hézagot jelez.
+A 31 bájtos scan response miatt az eszköznevek 13 karakterre rövidültek: **AquaTerrarium** és **Aqua szalag**. A napi görbe nem fér bele, az továbbra is kapcsolaton olvasható. **Kapcsolódott telefon mellett a lámpa nem hirdet**, ilyenkor a napló „gapSec” hézagot jelez.
 
 Mac-es naplózó (csak figyel, sosem kapcsolódik, így nem foglalja el a lámpa egyetlen kapcsolati helyét):
 
 ```sh
 swiftc -O tools/ble_log.swift -o /tmp/ble_log
 /tmp/ble_log --output diagnostics/ble-log.jsonl          # Ctrl+C-ig fut
-/tmp/ble_log --decode ffff012f740e040a660d322802         # egy csomag dekódolása, Bluetooth nélkül
+/tmp/ble_log --decode ffff012f740e040a660d32280251  # egy csomag dekódolása, Bluetooth nélkül
 ```
 
 Soronként egy JSON. Új sor készül, ha a mód, a mérés, a kimenet vagy valamelyik jelző változik, 60 másodpercenként (`--every`) életjelként, 30 másodpercnél hosszabb kimaradás után (`gapSec`), és ha az üzemidő visszafelé ugrik (`resetSuspected`, a körbefordulás kizárva). A terminálnak Bluetooth-engedély kell. Egy éjszakai futtatáshoz használj `caffeinate -i`-t, hogy a gép ne aludjon el.
+
+**A beépített hőmérő** a lapka (die) hőmérsékletét adja, nem a levegőét: rádiózás és terhelés közben a levegőnél több fokkal melegebb, pontossága kb. 1–2 °C. Egész fokra kerekítve szerepel a hirdetésben és a naplóban, a `/api/state` `chipTemperature` mezőjében tizedekkel (`null`, ha nem olvasható). Nem helyettesíti az AHT20-at; a lapka melegedésének és a terhelésnek a jelzésére való. A kiolvasás 5 másodpercre gyorsítótárazott, és csak a főciklusból történik.

@@ -235,10 +235,10 @@ bool authenticated=false;
 bool receiveRequest(char*t,size_t cap,size_t*n,uint16_t*id){return blelink::receiveRequest(t,cap,n,id,&authenticated);}
 int main(){
  static const uint8_t key[KEY_SIZE]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};static const uint8_t zero[KEY_SIZE]={};
- Config c;c.channels=2;c.name="AquaLight-Test";c.commandKey=key;c.version="1.4.0-ble";
+ Config c;c.channels=2;c.name="Aqua-Test";c.commandKey=key;c.version="1.4.0-ble";
  Config bad=c;bad.commandKey=nullptr;assert(!begin(bad));bad=c;bad.commandKey=zero;assert(!begin(bad));
  bad=c;bad.version="bad\"json";assert(!begin(bad));
- bad=c;bad.name="123456789012345";assert(!begin(bad)); // Name + status packet must fit the scan response.
+ bad=c;bad.name="12345678901234";assert(!begin(bad)); // Name + status packet must fit the scan response.
  static const uint8_t early[blebroadcast::MANUFACTURER_SIZE]={};assert(!setBroadcast(early,sizeof(early))); // Not started yet.
  NimBLEDevice::failInit=true;assert(!begin(c)&&!ready()&&!queue);NimBLEDevice::failInit=false;
  assert(begin(c)&&ready()&&!connected()&&queue->cap==4);
@@ -365,7 +365,7 @@ int main(){
  adv.advertisement={};adv.scanResponse={};
  poll(200000);assert(adv.startCalls==initialStarts && advertising());
  assert(adv.advertisement.service==SERVICE_UUID&&adv.advertisement.flags==BLE_HS_ADV_F_DISC_GEN);
- assert(adv.scanResponse.name=="AquaLight-Test");
+ assert(adv.scanResponse.name=="Aqua-Test");
  assert(counters().advertisingRestartAttempts==0&&counters().advertisingRestartFailures==0);
 
  // Advertisement-data setter failure while active is retried with both
@@ -426,10 +426,10 @@ int main(){
  assert(setBroadcast(packet,sizeof(packet)));
  poll(24999);assert(adv.scanResponse.manufacturer.empty()); // Not before the refresh interval.
  poll(25000);assert(adv.scanResponse.manufacturer[3]==char(0x22)); // Sensor ok + auto.
- assert(adv.scanResponse.name=="AquaLight-Test"&&adv.scanResponse.manufacturer.size()==blebroadcast::MANUFACTURER_SIZE);
+ assert(adv.scanResponse.name=="Aqua-Test"&&adv.scanResponse.manufacturer.size()==blebroadcast::MANUFACTURER_SIZE);
  assert(std::memcmp(adv.scanResponse.manufacturer.data(),packet,blebroadcast::MANUFACTURER_SIZE)==0);
  assert(!setBroadcast(nullptr,sizeof(packet))&&!setBroadcast(packet,0));
- uint8_t tooLong[blebroadcast::MANUFACTURER_SIZE+2]={};assert(!setBroadcast(tooLong,sizeof(tooLong))); // Would overflow 31 bytes.
+ uint8_t tooLong[blebroadcast::SCAN_RESPONSE_LIMIT]={};assert(!setBroadcast(tooLong,sizeof(tooLong))); // Would overflow 31 bytes.
  snapshot.mode=1;blebroadcast::encode(snapshot,packet);assert(setBroadcast(packet,sizeof(packet)));
  poll(30000);assert(adv.scanResponse.manufacturer[3]==char(0x12)); // Sensor ok + manual.
  NimBLEDevice::deinit(true);vQueueDelete(queue);
