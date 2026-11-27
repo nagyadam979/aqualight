@@ -83,7 +83,7 @@ Egyéb rádiós/hő csökkentés: a CPU 80 MHz-en jár (korábban 160), a BLE-hi
 
 ## Közzététel és áttekintő oldal
 
-Az oldal a **https://led-control-terrarium1.web.app/** címen érhető el (Firebase Hosting, `terrarium1` projekt, `led-control-terrarium1` oldal; a `firebase.json` csak ezt az oldalt célozza, a projekt többi erőforrását és a BeeScale oldalát nem érinti). Közzététel: `python3 tools/export_ble_ui.py` majd `firebase deploy --only hosting --project terrarium1`.
+A közzétett oldal címe a helyi `.ble-deployment.json` fájlban van. A Firebase CLI az ignorált `.firebaserc` fájlban az `aqualight` Hosting-célt a választott oldalhoz rendeli. Közzététel előtt futtasd a `python3 tools/export_ble_ui.py` parancsot.
 
 - `/` **áttekintés:** mindkét lámpa hirdetett állapota kapcsolódás nélkül. Mindkét lámpát egyszer ki kell választani (`watchAdvertisements()`); ahol a böngésző engedi (`getDevices()`), a következő megnyitáskor magától folytatja.
 - `/terrarium.html`, `/led-strip.html`: vezérlés (PIN, mód, program, óra, karbantartás).

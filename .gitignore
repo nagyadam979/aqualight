@@ -71,3 +71,4 @@ config.local.*
 platformio_override.ini
 
 /.firebase/
+/.firebaserc

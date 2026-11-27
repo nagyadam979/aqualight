@@ -2,6 +2,7 @@
   "name": "AquaLight",
   "short_name": "AquaLight",
   "lang": "hu",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

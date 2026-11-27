@@ -58,6 +58,17 @@
 #include <freertos/queue.h>
 #include "sensor_history_storage.h"
 #endif
+#if LED_CLOUD_RADIO_PROBE && AQUA_SENSOR_HISTORY && LED_BLE_ENABLED
+#define AQUA_CLOUD_RADIO_PROBE 1
+#include "cloud_tls_probe.h"
+#endif
+#if LED_CLOUD_UPLOAD && AQUA_SENSOR_HISTORY && LED_BLE_ENABLED
+#if AQUA_CLOUD_RADIO_PROBE
+#error "The cloud history uploader and TLS probe are separate build profiles."
+#endif
+#define AQUA_CLOUD_UPLOAD 1
+#include "cloud_upload.h"
+#endif
 #if LED_CHANNELS == 1
 #include "device_config.h"  // Private generated header, never stored in source control.
 #endif
@@ -169,6 +180,29 @@ RTC_NOINIT_ATTR uint32_t wifiRecoveryClockMarker;
 aqua::SlaveAccessPointPolicy accessPointPolicy;
 // Gateway only: the router connection is kept up in windows, not all day.
 aqua::StaWindowPolicy staWindow;
+#if AQUA_CLOUD_UPLOAD
+aqua::CloudStaWindowPolicy cloudWindow;
+struct CloudHistorySync {
+  enum class Phase { Idle, Reading, Uploading, Restoring };
+  Phase phase = Phase::Idle;
+  Preferences preferences;
+  std::unique_ptr<aqua::history::Record[]> rows;
+  aqua::history::UploadRecords reader;
+  bool preferencesOpen = false, ownsFlashLock = false, restoreBle = false, restoreMesh = false;
+  uint32_t attempts = 0, successes = 0, failures = 0, restoreFailures = 0, restoreAt = 0;
+  uint32_t lastAttemptAt = 0, lastSuccessAt = 0, acknowledgedThrough = 0;
+  uint32_t staConnectedAt = 0, freeBeforePause = 0, freePaused = 0, largestPaused = 0;
+  size_t rowCount = 0, rowCapacity = 0;
+  uint16_t acknowledged = 0;
+  cloudupload::Result workerResult;
+  const char *lastResult = "none", *localError = "";
+} cloudSync;
+
+bool cloudUploadWorkActive() {
+  return cloudSync.phase == CloudHistorySync::Phase::Reading ||
+      cloudSync.phase == CloudHistorySync::Phase::Uploading;
+}
+#endif
 bool staWanted = true;                 // Boot window is open.
 std::atomic<uint32_t> ntpSyncedAt{0};  // millis() of the last NTP sync; set from the SNTP task.
 aqua::ChannelSearchPolicy channelSearchPolicy;
@@ -562,8 +596,20 @@ void updateNetwork(uint32_t now) {
   if (!MASTER) return;
   const bool connected = WiFi.status() == WL_CONNECTED;
   time_t epoch; tm local = {};
+#if AQUA_CLOUD_UPLOAD
+  const bool configured = wifi.ssid[0] != '\0';
+  const bool clockValid = configured && !wifiPending && readClock(epoch, local);
+  const bool cloudWanted = cloudWindow.wanted(now, clockValid && sensorHistoryMounted &&
+      sensorHistoryQueue && cloudupload::configured());
+  // Upload takes the same flash mutex as OTA, but cannot move the deadline
+  // of the user's 10-minute maintenance window.
+  const bool normalWanted = configured && (wifiPending ||
+      staWindow.wanted(now, clockValid, ledota::busy() && !cloudSync.ownsFlashLock, ntpSyncedAt.load()));
+  const bool wanted = normalWanted || cloudWanted;
+#else
   const bool wanted = wifi.ssid[0] &&
       (wifiPending || staWindow.wanted(now, readClock(epoch, local), ledota::busy(), ntpSyncedAt.load()));
+#endif
   if (wanted && !staWanted) {
     // Window opens: connect at once, and ask NTP again now instead of at its own pace.
     staRetryDelay = 0; staNextRetryDelay = STA_RETRY_MIN_MS; staAttemptActive = false;
@@ -596,6 +642,9 @@ void updateNetwork(uint32_t now) {
     staAttemptActive = false;
     staNextRetryDelay = STA_RETRY_MIN_MS;
     if (!wasConnected) {
+#if AQUA_CLOUD_UPLOAD
+      cloudSync.staConnectedAt = now;
+#endif
       Serial.printf("[NET] STA URL: http://%s/ (http://%s.local/) channel=%u rssi=%d dBm.\n",
                     WiFi.localIP().toString().c_str(), LED_HOSTNAME, WiFi.channel(), WiFi.RSSI());
     }
@@ -1220,9 +1269,282 @@ bool acceptsGzip() {
   return false;
 }
 
+#if AQUA_CLOUD_UPLOAD
+struct CloudHistoryCheckpoint {
+  uint32_t through = 0;
+  char project[64] = {};
+};
+
+bool openCloudHistoryCheckpoint() {
+  cloudSync.acknowledgedThrough = 0;
+  const char *projectId = cloudupload::projectId();
+  CloudHistoryCheckpoint stored;
+  if (!projectId || !*projectId || std::strlen(projectId) >= sizeof(stored.project) ||
+      !cloudSync.preferences.begin("aqua_cloud", false)) return false;
+  cloudSync.preferencesOpen = true;
+  if (cloudSync.preferences.isKey("checkpoint") &&
+      cloudSync.preferences.getBytesLength("checkpoint") == sizeof(stored)) {
+    if (cloudSync.preferences.getBytes("checkpoint", &stored, sizeof(stored)) != sizeof(stored)) return false;
+    if (std::memchr(stored.project, 0, sizeof(stored.project)) &&
+        !std::strcmp(stored.project, projectId) && stored.through >= MIN_EPOCH &&
+        stored.through <= MAX_EPOCH && stored.through == aqua::history::windowStart(stored.through))
+      cloudSync.acknowledgedThrough = stored.through;
+  }
+  return true;
+}
+
+bool checkpointCloudAcknowledgement(uint16_t acknowledged) {
+  if (acknowledged < cloudSync.acknowledged || acknowledged > cloudSync.rowCount) return false;
+  cloudSync.acknowledged = acknowledged;
+  if (!acknowledged) return true;
+  const uint32_t through = cloudSync.rows[acknowledged - 1].start;
+  if (through == cloudSync.acknowledgedThrough) return true;
+  CloudHistoryCheckpoint next;
+  next.through = through;
+  std::strcpy(next.project, cloudupload::projectId());  // Bounded when the namespace was opened.
+  if (cloudSync.preferences.putBytes("checkpoint", &next, sizeof(next)) != sizeof(next)) return false;
+  cloudSync.acknowledgedThrough = through;
+  return true;
+}
+
+void finishCloudHistory(uint32_t now, const char *error = nullptr, bool completed = false) {
+  using Phase = CloudHistorySync::Phase;
+  cloudSync.localError = error ? error : "";
+  if (error) {
+    cloudSync.lastResult = cloudSync.acknowledged ? "partial" : "failed";
+    ++cloudSync.failures;
+  } else if (completed) {
+    cloudSync.lastResult = "uploaded";
+    ++cloudSync.successes;
+    time_t epoch; tm local = {};
+    cloudSync.lastSuccessAt = readClock(epoch, local) ? static_cast<uint32_t>(epoch) : cloudSync.lastAttemptAt;
+  } else cloudSync.lastResult = "empty";
+
+  // The worker publishes a terminal result only after it has released the
+  // request data and closed network resources.
+  cloudSync.rows.reset();
+  if (cloudSync.preferencesOpen) {
+    cloudSync.preferences.end();
+    cloudSync.preferencesOpen = false;
+  }
+  if (cloudSync.ownsFlashLock) {
+    cloudSync.ownsFlashLock = false;
+    ledota::unlock();
+  }
+  cloudWindow.finish();
+  cloudSync.restoreAt = now;
+  cloudSync.phase = cloudSync.restoreBle || cloudSync.restoreMesh ? Phase::Restoring : Phase::Idle;
+}
+
+void pollCloudHistory(uint32_t now) {
+  using Phase = CloudHistorySync::Phase;
+  if (cloudSync.phase == Phase::Restoring) {
+    // A stopped FreeRTOS task's stack is freed by the idle task.
+    if (!aqua::due(now, cloudSync.restoreAt, 1000)) return;
+    cloudSync.restoreAt = now;
+    if (cloudSync.restoreMesh && boardlink::resume()) cloudSync.restoreMesh = false;
+    if (cloudSync.restoreBle && blelink::resume()) cloudSync.restoreBle = false;
+    if (cloudSync.restoreBle || cloudSync.restoreMesh) ++cloudSync.restoreFailures;
+    else cloudSync.phase = Phase::Idle;
+    return;
+  }
+  if (cloudSync.phase == Phase::Uploading) {
+    const auto result = cloudupload::status();
+    // A reset after a server ACK can replay only deterministic document IDs.
+    // Persist each newly acknowledged prefix and retry a failed save once at
+    // completion even if the worker did not acknowledge more records.
+    const bool running = result.phase == cloudupload::Phase::Running;
+    const bool saved = running && result.acknowledged == cloudSync.acknowledged
+        ? true : checkpointCloudAcknowledgement(result.acknowledged);
+    if (running) return;
+    cloudSync.workerResult = result;
+    if (!saved) finishCloudHistory(now, "checkpoint_write");
+    else if (result.phase != cloudupload::Phase::Completed || cloudSync.acknowledged != cloudSync.rowCount)
+      finishCloudHistory(now, "upload");
+    else finishCloudHistory(now, nullptr, true);
+    return;
+  }
+  if (cloudSync.phase == Phase::Reading) {
+    if (!cloudWindow.canStart(now) || WiFi.status() != WL_CONNECTED) {
+      finishCloudHistory(now, "window");
+      return;
+    }
+    const auto count = cloudSync.reader.readHour(cloudSync.rows.get() + cloudSync.rowCount,
+        cloudSync.rowCapacity - cloudSync.rowCount);
+    if (count < 0) {
+      finishCloudHistory(now, "history_read");
+      return;
+    }
+    cloudSync.rowCount += static_cast<size_t>(count);
+    if (!cloudSync.reader.done()) return;
+    if (!cloudSync.rowCount) finishCloudHistory(now);
+    else if (cloudupload::start(cloudSync.rows.get(), cloudSync.rowCount))
+      cloudSync.phase = Phase::Uploading;
+    else {
+      cloudSync.workerResult = cloudupload::status();
+      finishCloudHistory(now, "worker_start");
+    }
+    return;
+  }
+
+  time_t epoch; tm local = {};
+  if (!cloudWindow.canStart(now) || !cloudupload::configured() || !sensorHistoryMounted ||
+      !sensorHistoryQueue || uxQueueMessagesWaiting(sensorHistoryQueue) != 0 ||
+      WiFi.status() != WL_CONNECTED || !wasConnected ||
+      !aqua::due(now, cloudSync.staConnectedAt, aqua::CloudStaWindowPolicy::CONNECTION_SETTLE_MS) || !blelink::ready() ||
+      blelink::connected() || !boardlink::available() || settingsDirty || wifiPending ||
+      maintenance::rebootRequested() || !readClock(epoch, local) || !ledota::tryLock()) return;
+  cloudSync.ownsFlashLock = true;
+  ++cloudSync.attempts;
+  cloudSync.lastAttemptAt = static_cast<uint32_t>(epoch);
+  cloudSync.acknowledged = 0;
+  cloudSync.rowCount = 0;
+  cloudSync.workerResult = {};
+  cloudSync.freeBeforePause = cloudSync.freePaused = cloudSync.largestPaused = 0;
+  cloudSync.localError = "";
+  if (!openCloudHistoryCheckpoint()) {
+    finishCloudHistory(now, "checkpoint_open");
+    return;
+  }
+  cloudSync.reader = aqua::history::UploadRecords(static_cast<uint32_t>(epoch), cloudSync.acknowledgedThrough);
+  cloudSync.rowCapacity = cloudSync.reader.capacity();
+  if (!cloudSync.rowCapacity) {
+    finishCloudHistory(now);
+    return;
+  }
+  constexpr uint32_t tlsHeapCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  cloudSync.freeBeforePause = heap_caps_get_free_size(tlsHeapCaps);
+  if (!blelink::suspend()) {
+    cloudSync.restoreBle = !blelink::ready();
+    finishCloudHistory(now, "ble_suspend");
+    return;
+  }
+  cloudSync.restoreBle = cloudSync.restoreMesh = true;
+  if (!boardlink::suspend()) {
+    finishCloudHistory(now, "mesh_suspend");
+    return;
+  }
+  cloudSync.freePaused = heap_caps_get_free_size(tlsHeapCaps);
+  cloudSync.largestPaused = heap_caps_get_largest_free_block(tlsHeapCaps);
+  cloudSync.rows.reset(new (std::nothrow) aqua::history::Record[cloudSync.rowCapacity]);
+  if (!cloudSync.rows) {
+    finishCloudHistory(now, "history_memory");
+    return;
+  }
+  cloudSync.phase = Phase::Reading;
+}
+
+void sendCloudHistoryStatus() {
+  using Phase = CloudHistorySync::Phase;
+  const char *phase = "idle";
+  if (cloudSync.phase == Phase::Reading) phase = "reading";
+  if (cloudSync.phase == Phase::Uploading) phase = "uploading";
+  if (cloudSync.phase == Phase::Restoring) phase = "restoring";
+  char json[680];
+  const auto &worker = cloudSync.workerResult;
+  const int length = snprintf(json, sizeof(json),
+      "{\"configured\":%s,\"phase\":\"%s\",\"lastResult\":\"%s\",\"localError\":\"%s\",\"remoteError\":%d,"
+      "\"workerStage\":%u,\"tlsError\":%d,\"tlsDetail\":%d,\"tlsFlags\":%d,\"socketError\":%d,"
+      "\"attempts\":%u,\"successes\":%u,\"failures\":%u,\"restoreFailures\":%u,\"lastAttemptEpoch\":%u,"
+      "\"lastSuccessEpoch\":%u,\"acknowledgedThrough\":%u,\"lastRows\":%u,\"lastAcknowledged\":%u,"
+      "\"freeBeforePause\":%u,\"freePaused\":%u,\"largestPaused\":%u,"
+      "\"bleReady\":%s,\"meshReady\":%s}",
+      cloudupload::configured() ? "true" : "false", phase, cloudSync.lastResult, cloudSync.localError,
+      static_cast<int>(worker.error), static_cast<unsigned>(worker.stage), static_cast<int>(worker.tlsError),
+      static_cast<int>(worker.tlsDetail), static_cast<int>(worker.tlsFlags), static_cast<int>(worker.socketError),
+      static_cast<unsigned>(cloudSync.attempts),
+      static_cast<unsigned>(cloudSync.successes), static_cast<unsigned>(cloudSync.failures),
+      static_cast<unsigned>(cloudSync.restoreFailures), static_cast<unsigned>(cloudSync.lastAttemptAt),
+      static_cast<unsigned>(cloudSync.lastSuccessAt), static_cast<unsigned>(cloudSync.acknowledgedThrough),
+      static_cast<unsigned>(cloudSync.rowCount), static_cast<unsigned>(cloudSync.acknowledged),
+      static_cast<unsigned>(cloudSync.freeBeforePause), static_cast<unsigned>(cloudSync.freePaused),
+      static_cast<unsigned>(cloudSync.largestPaused),
+      blelink::ready() ? "true" : "false", boardlink::available() ? "true" : "false");
+  if (length < 0 || static_cast<size_t>(length) >= sizeof(json)) {
+    errorResponse(503, "A felhős előzmények állapota nem érhető el.");
+    return;
+  }
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json; charset=utf-8", json);
+}
+#endif
+
+#if AQUA_CLOUD_RADIO_PROBE
+enum class CloudRadioPhase {Waiting, Connecting, Restoring, Finished};
+CloudRadioPhase cloudRadioPhase = CloudRadioPhase::Waiting;
+uint32_t cloudBeforeFree = 0, cloudBeforeLargest = 0, cloudRestoreAt = 0;
+uint32_t cloudPausedFree = 0, cloudPausedLargest = 0;
+bool cloudRestoreBle = false, cloudRestoreMesh = false, cloudOwnsFlashLock = false;
+const char *cloudLinkError = "";
+
+void sendCloudProbeState() {
+  const char *phase = "waiting";
+  if (cloudRadioPhase == CloudRadioPhase::Connecting) phase = "connecting";
+  if (cloudRadioPhase == CloudRadioPhase::Restoring) phase = "restoring";
+  if (cloudRadioPhase == CloudRadioPhase::Finished) phase = "finished";
+  const auto tls = cloudtlsprobe::status();
+  char json[360];
+  snprintf(json, sizeof(json),
+      "{\"phase\":\"%s\",\"radioError\":\"%s\",\"freeBefore\":%u,\"largestBefore\":%u,"
+      "\"freePaused\":%u,\"largestPaused\":%u,\"tlsVerified\":%s,\"tlsError\":%d,\"tlsMinFree\":%u,"
+      "\"bleReady\":%s,\"bleAdvertising\":%s,\"meshReady\":%s}",
+      phase, cloudLinkError, static_cast<unsigned>(cloudBeforeFree), static_cast<unsigned>(cloudBeforeLargest),
+      static_cast<unsigned>(cloudPausedFree), static_cast<unsigned>(cloudPausedLargest),
+      tls.phase == cloudtlsprobe::Phase::Verified ? "true" : "false", static_cast<int>(tls.error),
+      static_cast<unsigned>(tls.minFree), blelink::ready() ? "true" : "false",
+      blelink::advertising() ? "true" : "false", boardlink::available() ? "true" : "false");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json; charset=utf-8", json);
+}
+
+void pollCloudProbe(uint32_t now) {
+  if (cloudRadioPhase == CloudRadioPhase::Waiting) {
+    // Give the normal OTA health check and clock sync time to finish first.
+    time_t epoch; tm local = {};
+    if (!MASTER || uptimeMs < 90000 || WiFi.status() != WL_CONNECTED ||
+        blelink::connected() || settingsDirty || !readClock(epoch, local) ||
+        staWindow.maintenanceRemainingSeconds(now) < 25 || !ledota::tryLock()) return;
+    cloudOwnsFlashLock = true;
+    cloudBeforeFree = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    cloudBeforeLargest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    cloudRadioPhase = CloudRadioPhase::Restoring;
+    cloudRestoreAt = now;
+    cloudRestoreBle = true;
+    if (!blelink::suspend()) { cloudLinkError = "ble_suspend"; return; }
+    cloudRestoreMesh = true;
+    if (!boardlink::suspend()) { cloudLinkError = "mesh_suspend"; return; }
+    cloudPausedFree = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    cloudPausedLargest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    if (cloudtlsprobe::start()) cloudRadioPhase = CloudRadioPhase::Connecting;
+    else cloudLinkError = "tls_start";
+    return;
+  }
+  if (cloudRadioPhase == CloudRadioPhase::Connecting) {
+    if (cloudtlsprobe::status().phase == cloudtlsprobe::Phase::Running) return;
+    cloudRadioPhase = CloudRadioPhase::Restoring;
+    cloudRestoreAt = now;
+  }
+  if (cloudRadioPhase != CloudRadioPhase::Restoring || !aqua::due(now, cloudRestoreAt, 1000)) return;
+  cloudRestoreAt = now;
+  if (cloudRestoreMesh && boardlink::resume()) cloudRestoreMesh = false;
+  if (cloudRestoreBle && blelink::resume()) cloudRestoreBle = false;
+  if (cloudOwnsFlashLock) { cloudOwnsFlashLock = false; ledota::unlock(); }
+  if (cloudRestoreBle || cloudRestoreMesh) {
+    cloudLinkError = "radio_resume";
+    return;
+  }
+  cloudRadioPhase = CloudRadioPhase::Finished;
+  Serial.printf("[CLOUD-PROBE] TLS=%d heap=%u/%u largest=%u/%u. Radios restored.\n",
+      cloudtlsprobe::status().phase == cloudtlsprobe::Phase::Verified,
+      static_cast<unsigned>(cloudBeforeFree), static_cast<unsigned>(cloudPausedFree),
+      static_cast<unsigned>(cloudBeforeLargest), static_cast<unsigned>(cloudPausedLargest));
+}
+#endif
+
 void configureRoutes() {
   const char *headers[] = {"X-Aqua-Request", "Content-Type", "Content-Length", "Accept-Encoding"};
   server.collectHeaders(headers, 4);
+#if !AQUA_CLOUD_RADIO_PROBE
   server.on("/", HTTP_GET, [] {
     server.sendHeader("Cache-Control", "no-store");
     server.sendHeader("X-Content-Type-Options", "nosniff");
@@ -1242,7 +1564,14 @@ void configureRoutes() {
     } else server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
   });
   server.on("/favicon.ico", HTTP_GET, [] { server.send(204); });
+#endif
   server.on("/api/state", HTTP_GET, sendState);
+#if AQUA_CLOUD_RADIO_PROBE
+  server.on("/api/cloud-tls-probe", HTTP_GET, sendCloudProbeState);
+#endif
+#if AQUA_CLOUD_UPLOAD
+  server.on("/api/cloud-history-status", HTTP_GET, sendCloudHistoryStatus);
+#endif
 #if AQUA_SENSOR_HISTORY
   server.on("/api/sensor-history.csv", HTTP_GET, [] {
     if (!sensorHistoryMounted) {
@@ -1717,19 +2046,39 @@ void loop() {
   uptimeMs += static_cast<uint32_t>(now - previousMillis);
   previousMillis = now;
 #if LED_BLE_ENABLED
+#if AQUA_CLOUD_RADIO_PROBE
+  if (!cloudRestoreBle)
+#elif AQUA_CLOUD_UPLOAD
+  if (!cloudSync.restoreBle)
+#endif
   pollBle(now);
 #endif
 #if !LED_BLE_ONLY
+#if AQUA_CLOUD_RADIO_PROBE
+  if (!cloudRestoreMesh)
+#elif AQUA_CLOUD_UPLOAD
+  if (!cloudSync.restoreMesh)
+#endif
   pollMesh(now);
 #if AQUA_SENSOR_HISTORY
   pollSensorHistory(now);
 #endif
   const uint32_t httpStarted = millis();
+#if AQUA_CLOUD_RADIO_PROBE
+  if (cloudRadioPhase != CloudRadioPhase::Connecting)
+#elif AQUA_CLOUD_UPLOAD
+  if (!cloudUploadWorkActive())
+#endif
   server.handleClient();
   httpDiagnostics.observe(millis() - httpStarted);
   now = millis();
   updateNetwork(now);
   updateRadioPolicy(now);
+#if AQUA_CLOUD_RADIO_PROBE
+  pollCloudProbe(now);
+#elif AQUA_CLOUD_UPLOAD
+  pollCloudHistory(now);
+#endif
 #endif
   now = millis();  // BLE mutations may stamp a newer millis() than the loop entry.
   pollUsbStatus(now);
@@ -1756,6 +2105,9 @@ void loop() {
   const bool healthy = pwmOk && storageOk && transportHealthy && controlTaskHandle && sensorTaskHandle && controlHealthy;
   ledota::poll(healthy);
 #if !LED_BLE_ONLY
+#if AQUA_CLOUD_UPLOAD
+  if (!cloudUploadWorkActive())
+#endif
   maintenance::poll();
   if (maintenance::rebootRequested()) maintenance::rebootIfSafe(flushPendingSettings() && !settingsDirty);
 #endif

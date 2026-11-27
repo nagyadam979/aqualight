@@ -74,6 +74,36 @@ class StaWindowPolicy {
   uint32_t openedAt_ = 0, syncStarted_ = 0, lastSync_ = 0, seenNtp_ = 0;
 };
 
+// Cloud telemetry adds an independent bounded Wi-Fi opportunity at boot and
+// once per elapsed hour. Success, failure and expiration all keep the same
+// hourly cadence. Maintenance/NTP remain independent.
+class CloudStaWindowPolicy {
+ public:
+  static constexpr uint32_t INTERVAL_MS = 3600000;
+  static constexpr uint32_t WINDOW_MS = 80000;
+  static constexpr uint32_t WORKER_RESERVE_MS = 55000;
+  static constexpr uint32_t CONNECTION_SETTLE_MS = 4000;
+
+  bool wanted(uint32_t now, bool enabled) {
+    if (!enabled) { open_ = false; return false; }
+    const auto elapsed = static_cast<uint32_t>(now - openedAt_);
+    if (!started_ || elapsed >= INTERVAL_MS) {
+      started_ = open_ = true; openedAt_ = now;
+    } else if (elapsed >= WINDOW_MS) open_ = false;
+    return open_;
+  }
+
+  bool canStart(uint32_t now) const {
+    return open_ && static_cast<uint32_t>(now - openedAt_) <= WINDOW_MS - WORKER_RESERVE_MS;
+  }
+
+  void finish() { open_ = false; }
+
+ private:
+  bool started_ = false, open_ = false;
+  uint32_t openedAt_ = 0;
+};
+
 // All time comparisons are wrap-safe elapsed times, never waits.
 class SlaveAccessPointPolicy {
  public:

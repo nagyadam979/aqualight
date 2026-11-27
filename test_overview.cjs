@@ -10,9 +10,16 @@ const bytes = hex => Uint8Array.from(hex.match(/../g), x => parseInt(x, 16));
 const TYPICAL = '012f740e040a660d32280251';
 
 class FakeDevice extends EventTarget {
-  constructor(name, options = {}) { super(); this.name = name; this.watched = 0; this.unwatched = 0; this.options = options; }
-  async watchAdvertisements() { if (this.options.failWatch) throw new Error('watch failed'); ++this.watched; }
-  unwatchAdvertisements() { ++this.unwatched; }
+  constructor(name, options = {}) {
+    super(); this.name = name; this.id = options.id; this.watched = 0; this.unwatched = 0; this.options = options;
+    this.watchingAdvertisements = false;
+  }
+  async watchAdvertisements({signal}) {
+    if (this.options.failWatch) throw new Error('watch failed');
+    ++this.watched;
+    this.watchingAdvertisements = true;
+    signal.addEventListener('abort', () => { ++this.unwatched; this.watchingAdvertisements = false; }, {once: true});
+  }
   advertise(hex, rssi = -66, company = COMPANY_ID) {
     const event = new Event('advertisementreceived');
     const data = new DataView(bytes(hex).buffer);
@@ -48,7 +55,7 @@ async function watcherTests() {
   assert.deepEqual(requested[0], {filters: [{services: [SERVICE], namePrefix: 'AquaTerrarium'}], optionalManufacturerData: [0xFFFF]});
   assert.equal(watcher.watching, true); assert.equal(device.watched, 1);
   await watcher.choose(true);
-  assert.deepEqual(requested[1], {acceptAllDevices: true, optionalManufacturerData: [0xFFFF]}, 'unfiltered search');
+  assert.deepEqual(requested[1], {acceptAllDevices: true, optionalServices: [SERVICE], optionalManufacturerData: [0xFFFF]}, 'unfiltered search');
   const updates = []; watcher.addEventListener('update', () => updates.push(watcher.last.status.temperature));
   device.advertise(TYPICAL); assert.deepEqual(updates, [25.64]);
   assert.equal(watcher.last.rssi, -66); assert.equal(watcher.last.name, 'AquaTerrarium');
@@ -58,7 +65,11 @@ async function watcherTests() {
   assert.equal(updates.length, 1);
   // Choosing again replaces the old device and stops listening to it.
   const other = new FakeDevice('AquaTerrarium'); bluetooth.requestDevice = async () => other;
-  await watcher.choose(); device.advertise(TYPICAL); assert.equal(updates.length, 1); other.advertise(TYPICAL); assert.equal(updates.length, 2);
+  await watcher.choose(); assert.equal(watcher.last, null, 'a replacement does not display a different device’s last packet');
+  device.advertise(TYPICAL); assert.equal(updates.length, 1); other.advertise(TYPICAL); assert.equal(updates.length, 2);
+  const wrong = new FakeDevice('Aqua szalag'); bluetooth.requestDevice = async () => wrong;
+  await assert.rejects(watcher.choose(true), /AquaTerrarium/);
+  assert.equal(wrong.watched, 0); assert.equal(watcher.device, other);
   watcher.stop(); other.advertise(TYPICAL); assert.equal(updates.length, 2); assert.equal(other.unwatched, 1); assert.equal(watcher.watching, false);
 
   // A failing watchAdvertisements leaves nothing half-attached.
@@ -80,6 +91,51 @@ async function watcherTests() {
   assert.equal(await new BroadcastWatcher({namePrefix: 'x', bluetooth: {requestDevice() {}}}).resume(), false, 'getDevices unavailable');
   assert.equal(await new BroadcastWatcher({namePrefix: 'x', bluetooth: {requestDevice() {}, getDevices: async () => { throw new Error('no'); }}}).resume(), false);
   assert.equal(await new BroadcastWatcher({namePrefix: 'Aqua', canWatch: true, bluetooth: {requestDevice() {}, getDevices: async () => [new FakeDevice('Aqua x', {failWatch: true})]}}).resume(), false);
+
+  let finishLookup;
+  const previouslyGranted = new Promise(resolve => { finishLookup = resolve; });
+  const manual = new BroadcastWatcher({namePrefix: 'AquaTerrarium', canWatch: true,
+    bluetooth: {requestDevice: async () => other, getDevices: () => previouslyGranted}});
+  const resume = manual.resume();
+  await manual.choose();
+  finishLookup([terrarium]);
+  assert.equal(await resume, false);
+  assert.equal(terrarium.watched, 0, 'a delayed permission lookup must not replace a manual choice');
+  assert.equal(manual.device, other);
+  manual.stop();
+}
+
+async function savedChoiceTests() {
+  const selections = new Map();
+  const storage = {
+    getItem: key => selections.get(key),
+    setItem: (key, value) => selections.set(key, value)
+  };
+  const names = ['AquaTerrarium', 'Aqua szalag'];
+  const picked = names.map((name, index) => new FakeDevice(name, {id: 'grant-' + index}));
+  const bluetooth = {requestDevice: async () => picked.shift()};
+  const watcher = namePrefix => new BroadcastWatcher({namePrefix, bluetooth, storage, canWatch: true});
+  for (const name of names) {
+    const first = watcher(name);
+    await first.choose();
+    first.stop();
+  }
+  const granted = names.map((_, index) => new FakeDevice(undefined, {id: 'grant-' + index}));
+  const duplicate = new FakeDevice(names[0], {id: 'unrelated-grant'});
+  bluetooth.requestDevice = () => assert.fail('Reload must not prompt for Bluetooth');
+  bluetooth.getDevices = async () => [duplicate, ...granted.slice().reverse()];
+  const reopened = names.map(watcher);
+  assert.deepEqual(await Promise.all(reopened.map(item => item.resume())), [true, true]);
+  assert.deepEqual(reopened.map(item => item.device), granted, 'use the original device per card even when Chrome omits names');
+  assert.equal(duplicate.watched, 0);
+  reopened.forEach(item => item.pause());
+  bluetooth.getDevices = async () => [duplicate];
+  assert.equal(await reopened[0].resume(), false);
+  assert.match(overview.view(reopened[0], false).note, /másik azonosítóval/);
+  assert.equal(duplicate.watched, 0, 'do not substitute a different same-name device after revocation');
+  bluetooth.getDevices = async () => [];
+  assert.equal(await reopened[0].resume(), false);
+  assert.match(overview.view(reopened[0], false).note, /nem adott vissza mentett Bluetooth-engedélyt/);
 }
 
 function viewTests() {
@@ -90,7 +146,7 @@ function viewTests() {
   assert.equal(overview.view(watcher, false).pill, 'Nincs kiválasztva');
   return watcher.choose().then(() => {
     let v = overview.view(watcher, false);
-    assert.equal(v.pill, 'Várakozás…'); assert.match(v.note, /nem hirdet/); assert.equal(v.values, null);
+    assert.equal(v.pill, 'Várakozás…'); assert.match(v.note, /nincs hozzá Bluetooth-kapcsolat/); assert.equal(v.values, null);
     device.advertise(TYPICAL, -64); now += 3000;
     v = overview.view(watcher, false);
     assert.equal(v.pill, 'Élő · 3 mp'); assert.equal(v.pillClass, 'live'); assert.equal(v.note, '');
@@ -112,8 +168,8 @@ async function flagTests() {
   let asked = 0;
   const blocked = new BroadcastWatcher({namePrefix: 'AquaTerrarium', canWatch: false, bluetooth: {requestDevice: async () => { ++asked; }}});
   const v = overview.view(blocked, false);
-  assert.equal(v.blocked, true); assert.match(v.note, /enable-experimental-web-platform-features/); assert.match(v.note, /vezérlés enélkül is működik/);
-  await assert.rejects(blocked.choose(), /enable-experimental-web-platform-features/); assert.equal(asked, 0);
+  assert.equal(v.blocked, true); assert.match(v.note, /enable-web-bluetooth-new-permissions-backend/);
+  await assert.rejects(blocked.choose(), /enable-web-bluetooth-new-permissions-backend/); assert.equal(asked, 0);
   assert.equal(await new BroadcastWatcher({namePrefix: 'Aqua szalag', canWatch: false, bluetooth: {requestDevice() {}, getDevices: async () => [new FakeDevice('Aqua szalag')]}}).resume(), false);
   // Errors survive the once-a-second re-render; closing the chooser is not an error.
   const failing = new BroadcastWatcher({namePrefix: 'AquaTerrarium', canWatch: true, bluetooth: {requestDevice: async () => new FakeDevice('AquaTerrarium', {failWatch: true})}});
@@ -123,9 +179,71 @@ async function flagTests() {
   await assert.rejects(closed.choose()); assert.equal(closed.lastError, '');
 }
 
+async function startupTests() {
+  const terrarium = new FakeDevice('AquaTerrarium'), strip = new FakeDevice('Aqua szalag');
+  function card(prefix) {
+    const parts = new Map();
+    const part = role => {
+      if (!parts.has(role)) parts.set(role, Object.assign(new EventTarget(), {classList: {toggle() {}}}));
+      return parts.get(role);
+    };
+    return {dataset: {prefix, control: '#'}, part, querySelector: selector => part(selector.split('"')[1])};
+  }
+  const terrariumCard = card(terrarium.name), stripCard = card(strip.name);
+  const elements = {'card-terrarium': terrariumCard, 'card-strip': stripCard, unsupported: {}, appOrigin: {}, appMode: {}, appGrants: {}};
+  const document = Object.assign(new EventTarget(), {hidden: false, hasFocus: () => false, getElementById: id => elements[id]});
+  const windowEvents = new EventTarget();
+  const intervals = new Map(), timeouts = new Map();
+  let timerId = 0, lookups = 0;
+  const testGlobals = {BluetoothDevice: FakeDevice, addEventListener: windowEvents.addEventListener.bind(windowEvents),
+    location: {origin: 'https://aqualight.test'}, matchMedia: query => ({matches: query === '(display-mode: standalone)'}),
+    setInterval: (callback, delay) => intervals.set(delay, callback),
+    setTimeout: callback => { timeouts.set(++timerId, callback); return timerId; },
+    clearTimeout: id => timeouts.delete(id)};
+  const previous = Object.fromEntries(Object.keys(testGlobals).map(key => [key, globalThis[key]]));
+  Object.assign(globalThis, testGlobals);
+  try {
+    let visibleDevices = [];
+    const bluetooth = {requestDevice() { assert.fail('startup opens no chooser'); }, getDevices: async () => { ++lookups; return visibleDevices; }};
+    assert.deepEqual(await overview.start(document, bluetooth), [false, false]);
+    assert.equal(elements.appGrants.textContent, '0 eszköz');
+    assert.equal(elements.appOrigin.textContent, 'https://aqualight.test');
+    assert.equal(elements.appMode.textContent, 'Telepített app');
+    assert.equal(lookups, 1, 'a visible standalone launch can restore grants before its document receives focus');
+    visibleDevices = [strip, terrarium];
+    await timeouts.get(timerId)();
+    assert.equal(elements.appGrants.textContent, '2 eszköz');
+    assert.equal(lookups, 2, 'one automatic retry covers a slow browser Bluetooth startup');
+    assert.equal(terrarium.watched, 1); assert.equal(strip.watched, 1);
+    terrarium.advertise(TYPICAL); strip.advertise(TYPICAL);
+    assert.match(terrariumCard.part('pill').textContent, /Élő/);
+    assert.match(stripCard.part('pill').textContent, /Élő/);
+    assert.equal(terrariumCard.part('cool').textContent, ' · 40 %');
+    assert.equal(stripCard.part('cool').textContent, '');
+    windowEvents.dispatchEvent(new Event('blur'));
+    assert.equal(terrarium.unwatched, 1); assert.equal(strip.unwatched, 1);
+    windowEvents.dispatchEvent(new Event('focus'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(terrarium.watched, 2); assert.equal(strip.watched, 2);
+    terrarium.watchingAdvertisements = false;
+    intervals.get(4000)();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(terrarium.watched, 3, 'reattach when Chrome silently ends the receiver');
+    assert.equal(strip.watched, 2, 'leave the other receiver active');
+    document.hidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    const beforeHidden = lookups;
+    windowEvents.dispatchEvent(new Event('pageshow'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(lookups, beforeHidden, 'a hidden document does not look up or watch Bluetooth devices');
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+}
+
 (async () => {
   await flagTests();
-  decodeTests(); await watcherTests(); await viewTests();
+  decodeTests(); await watcherTests(); await savedChoiceTests(); await viewTests(); await startupTests();
   assert.equal(overview.uptimeText(59), '0 p'); assert.equal(overview.uptimeText(3661), '1 ó 1 p'); assert.match(overview.uptimeText(65400), /körbefordulhat/);
-  console.log('PASS overview: firmware-vector decode and rejects, requested company ID, watcher attach/replace/stop/resume/failures, live/stale/invalid rendering');
+  console.log('PASS overview: firmware vectors, saved per-board grants, visible standalone startup before focus, silent scan recovery and live rendering');
 })().catch(error => { console.error(error); process.exitCode = 1; });

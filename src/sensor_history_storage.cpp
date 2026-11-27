@@ -62,6 +62,12 @@ bool load(const char *path, uint32_t slot, Hour &data) {
   return close(fd) == 0;
 }
 
+bool loadHour(uint32_t hour, Hour &data) {
+  char path[40];
+  slotPath(hour, path);
+  return load(path, hourSlot(hour), data);
+}
+
 }  // namespace
 
 bool mount() {
@@ -99,6 +105,33 @@ bool save(Record record) {
   return written && rename(TEMP_PATH, path) == 0;
 }
 
+UploadRecords::UploadRecords(uint32_t epoch, uint32_t acknowledgedThrough) {
+  const uint32_t closedBefore = windowStart(epoch);
+  first_ = closedBefore >= RETENTION_SECONDS ? closedBefore - RETENTION_SECONDS : 0;
+  end_ = closedBefore >= WINDOW_SECONDS ? closedBefore - WINDOW_SECONDS : 0;
+  // A wall clock correction can leave a saved cursor ahead of all settled
+  // windows. Recover from retained history in that case.
+  if (acknowledgedThrough && acknowledgedThrough < end_)
+    first_ = std::max(first_, windowStart(acknowledgedThrough) + WINDOW_SECONDS);
+  hour_ = first_ < end_ ? hourStart(first_) : end_;
+}
+
+int UploadRecords::readHour(Record *output, size_t capacity) {
+  if (done()) return 0;
+  Hour data;
+  if (!loadHour(hour_, data)) return -1;
+  size_t count = 0;
+  if (data.start == hour_) {
+    for (const auto &record : data.windows) {
+      if (!record.count || record.start < first_ || record.start >= end_) continue;
+      if (!output || count >= capacity) return -1;
+      output[count++] = record;
+    }
+  }
+  hour_ += HOUR_SECONDS;
+  return static_cast<int>(count);
+}
+
 int Csv::read(char *output, size_t capacity) {
   if (!headerSent) {
     constexpr size_t length = sizeof(CSV_HEADER) - 1;
@@ -108,11 +141,9 @@ int Csv::read(char *output, size_t capacity) {
     return length;
   }
   if (hour >= end) return 0;
-  char path[40];
-  slotPath(hour, path);
   Hour data;
   const uint32_t nextHour = hour + HOUR_SECONDS;
-  if (!load(path, hourSlot(hour), data)) return -1;
+  if (!loadHour(hour, data)) return -1;
   const bool matches = data.start == hour;
   hour = nextHour;
   size_t length = 0;

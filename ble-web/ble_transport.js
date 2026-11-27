@@ -14,6 +14,7 @@
     info: 'a9f00004-7e2a-4d76-9c43-819d9b3b6a10'
   });
   const HEADER = 10, REQUEST_LIMIT = 2048, RESPONSE_LIMIT = 6144, MAC_HEX = 64;
+  const BROADCAST_COMPANY_ID = 0xFFFF;
   const KEY_STORAGE = 'aqualight.bleCommandKey', DOMAIN = 'AquaLight-BLE-2';
   const UNSIGNED = '0'.repeat(MAC_HEX);
   // Must match PIN_SALT / PIN_ITERATIONS in tools/generate_ble_config.py.
@@ -158,9 +159,11 @@
       try {
         // requestDevice is called before the first await, inside the button's
         // user gesture. Protocol 2 needs no OS pairing.
+        // Grant the overview access to the same lamp's passive status packets.
+        const optionalManufacturerData = [BROADCAST_COMPANY_ID];
         const device = await this.bluetooth.requestDevice(options.all
-          ? {acceptAllDevices: true, optionalServices: [UUIDS.service]}
-          : {filters: [{services: [UUIDS.service]}]});
+          ? {acceptAllDevices: true, optionalServices: [UUIDS.service], optionalManufacturerData}
+          : {filters: [{services: [UUIDS.service]}], optionalManufacturerData});
         current();
         this.device = device;
         device.addEventListener('gattserverdisconnected', this.onDisconnected);

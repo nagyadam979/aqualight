@@ -26,6 +26,7 @@ QueueHandle_t incoming = nullptr;
 uint8_t peerMac[6] = {};
 bool ready = false;
 bool initialized = false;
+bool driverStarted = false, suspended = false;
 bool transmitAllowed = true;
 Config configuration;
 Frame outgoing;
@@ -41,8 +42,9 @@ uint32_t retryAt = 0, radioRecoveries = 0, radioFailures = 0;
 uint32_t retryDelay = 1000;
 uint32_t staleRx = 0;
 
-void onReceive(const esp_now_recv_info_t* info, const uint8_t* data, int length) {
-  if (!callbacksActive.load(std::memory_order_acquire) || !incoming || !info || !info->src_addr || !data || length < static_cast<int>(HEADER_SIZE) ||
+template <uint8_t Epoch> void onReceive(const esp_now_recv_info_t* info, const uint8_t* data, int length) {
+  if (!callbacksActive.load(std::memory_order_acquire) || callbackEpoch.load(std::memory_order_relaxed) != Epoch ||
+      !incoming || !info || !info->src_addr || !data || length < static_cast<int>(HEADER_SIZE) ||
       length > static_cast<int>(FRAME_LIMIT) || std::memcmp(info->src_addr, peerMac, 6)) return;
   IncomingFrame frame;
   frame.length = static_cast<uint16_t>(length);
@@ -61,28 +63,40 @@ template <uint8_t Epoch> void onSent(const esp_now_send_info_t* info, esp_now_se
   sending.store(false, std::memory_order_release);
 }
 
+using ReceiveCallback = void (*)(const esp_now_recv_info_t*, const uint8_t*, int);
+constexpr ReceiveCallback receiveCallbacks[] = {onReceive<0>, onReceive<1>, onReceive<2>, onReceive<3>,
+                                                onReceive<4>, onReceive<5>, onReceive<6>, onReceive<7>};
 using SendCallback = void (*)(const esp_now_send_info_t*, esp_now_send_status_t);
 constexpr SendCallback sendCallbacks[] = {onSent<0>, onSent<1>, onSent<2>, onSent<3>,
                                          onSent<4>, onSent<5>, onSent<6>, onSent<7>};
 
-void stopDriver() {
+bool stopDriver() {
+  if (!driverStarted) return true;
   callbacksActive.store(false, std::memory_order_release);
   callbackEpoch.store(static_cast<uint8_t>((callbackEpoch.load(std::memory_order_relaxed) + 1) % 8),
                       std::memory_order_relaxed);
-  esp_now_unregister_recv_cb(); esp_now_unregister_send_cb(); esp_now_deinit();
+  esp_now_unregister_recv_cb(); esp_now_unregister_send_cb();
+  const esp_err_t error = esp_now_deinit();
+  driverStarted = error != ESP_OK && error != ESP_ERR_ESPNOW_NOT_INIT;
   sending.store(false, std::memory_order_release);
   ready = false;
-  xQueueReset(incoming);
+  if (incoming) xQueueReset(incoming);
+  return !driverStarted;
 }
 
 bool startDriver() {
+  if (driverStarted && !stopDriver()) return false;
+  if (!incoming) incoming = xQueueCreate(RX_DEPTH, sizeof(IncomingFrame));
+  if (!incoming) return false;
   if (esp_now_init() != ESP_OK) return false;
+  driverStarted = true;
   esp_now_peer_info_t peer = {};
   std::memcpy(peer.peer_addr, peerMac, 6); std::memcpy(peer.lmk, configuration.lmk, 16);
   peer.channel = 0; peer.ifidx = WIFI_IF_STA; peer.encrypt = true;
+  const uint8_t epoch = callbackEpoch.load(std::memory_order_relaxed);
   if (esp_now_set_pmk(configuration.pmk) != ESP_OK || esp_now_add_peer(&peer) != ESP_OK ||
-      esp_now_register_recv_cb(onReceive) != ESP_OK ||
-      esp_now_register_send_cb(sendCallbacks[callbackEpoch.load(std::memory_order_relaxed)]) != ESP_OK) {
+      esp_now_register_recv_cb(receiveCallbacks[epoch]) != ESP_OK ||
+      esp_now_register_send_cb(sendCallbacks[epoch]) != ESP_OK) {
     stopDriver(); return false;
   }
   callbacksActive.store(true, std::memory_order_release);
@@ -100,8 +114,6 @@ bool begin(const Config& config) {
   for (uint8_t byte : config.lmk) validLmk |= byte != 0;
   if (!validMac || (config.peerMac[0] & 1) || !validPmk || !validLmk ||
       (config.channels != 1 && config.channels != 2) || config.master != (config.channels == 2)) return false;
-  incoming = xQueueCreate(RX_DEPTH, sizeof(IncomingFrame));
-  if (!incoming) return false;
   std::memcpy(peerMac, config.peerMac, 6);
   configuration = config;
   uint32_t boot = esp_random(); if (!boot) boot = 1;
@@ -113,6 +125,32 @@ bool begin(const Config& config) {
   return true;
 }
 
+bool suspend() {
+  if (!initialized) return false;
+  if (suspended) return true;
+  const uint32_t now = millis();
+  const bool stopped = stopDriver();
+  protocol.transportReset(now);
+  if (!stopped) {
+    ++radioFailures; retryAt = now + RECOVERY_QUIET_MS;
+    return false;
+  }
+  suspended = true;
+  // ESP32-C3 executes the high-priority Wi-Fi callback and owner on one core.
+  // The retired callback generation cannot use the queue when the driver returns.
+  if (incoming) { vQueueDelete(incoming); incoming = nullptr; }
+  return true;
+}
+
+bool resume() {
+  if (!initialized) return false;
+  if (suspended) {
+    suspended = false; retryAt = millis(); retryDelay = 1000;
+  }
+  if (!ready) tick(millis());
+  return ready;
+}
+
 bool available() { return ready; }
 
 void tick(uint32_t now, bool allowTransmit) {
@@ -120,6 +158,7 @@ void tick(uint32_t now, bool allowTransmit) {
   // The caller's loop timestamp can predate a callback that just queued data.
   now = millis();
   protocol.tick(now);
+  if (suspended) return;
   if (allowTransmit && !transmitAllowed && sending.load(std::memory_order_acquire)) {
     // A connection scan may delay the callback legitimately. Do not count the
     // radio owner's exclusive interval against the callback watchdog.

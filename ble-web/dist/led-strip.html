@@ -982,7 +982,7 @@ setupBle(); updateControls(); drawGraph(); updateInspector(); poll();
 </script>
 <script>
 if ('serviceWorker' in navigator) window.addEventListener('load', () => {
-  navigator.serviceWorker.register('./sw.js').then(async () => {
+  navigator.serviceWorker.register('./sw.js', {updateViaCache: 'none'}).then(async () => {
     await navigator.serviceWorker.ready;
     const status = document.getElementById('bleOfflineReady');
     if (status) status.textContent = 'A felület az első betöltés után internet nélkül is megnyitható. A vezérléshez Bluetooth-kapcsolat szükséges.';

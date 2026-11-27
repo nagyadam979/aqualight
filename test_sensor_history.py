@@ -158,6 +158,7 @@ STORAGE_CHECKS = r'''
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <vector>
 #include <LittleFS.h>
 #include <esp_partition.h>
 #include "sensor_history_storage.h"
@@ -196,6 +197,20 @@ std::string download(uint32_t epoch) {
   return {};
 }
 
+std::vector<Record> collectUploads(uint32_t epoch, uint32_t through = 0) {
+  UploadRecords records(epoch, through);
+  std::vector<Record> rows;
+  for (unsigned polls = 0; !records.done(); ++polls) {
+    assert(polls < HOUR_SLOTS);
+    Record hour[WINDOWS_PER_HOUR];
+    const int count = records.readHour(hour, WINDOWS_PER_HOUR);
+    assert(count >= 0 && static_cast<size_t>(count) <= WINDOWS_PER_HOUR);
+    rows.insert(rows.end(), hour, hour + count);
+    assert(rows.size() <= UploadRecords::CAPACITY);
+  }
+  return rows;
+}
+
 int main() {
   readable = false;
   assert(!mount() && LittleFS.formats == 0);
@@ -217,6 +232,23 @@ int main() {
   assert(output.substr(output.find('\n') + 1) == first + second + third);
   assert(download(start + 1200 + RETENTION_SECONDS).find(first) == std::string::npos);
   assert(download(start + 1200 + RETENTION_SECONDS).find(third) != std::string::npos);
+  auto uploads = collectUploads(start + 1800);
+  assert(uploads.size() == 2 && uploads.front().start == start && uploads.back().start == start + 600);
+  assert(uploads.front().temperatureMean == 20 && uploads.front().humidityMean == 50 && uploads.front().count == 2);
+  // Uploading the prefix then losing the connection must retry only later
+  // rows when the cursor was saved, and replay the same rows without it.
+  const auto retry = collectUploads(start + 1800);
+  assert(retry.size() == uploads.size() && retry.front().checksum == uploads.front().checksum);
+  uploads = collectUploads(start + 2400, start + 600);
+  assert(uploads.size() == 1 && uploads.front().start == start + 1200);
+  assert(collectUploads(start + 2400, start + 3600).size() == 3); // Future cursor after a correction.
+  uploads = collectUploads(start + 1200 + RETENTION_SECONDS);
+  assert(uploads.size() == 1 && uploads.front().start == start + 1200);
+  UploadRecords bounded(start + 2400, start + 600);
+  assert(bounded.capacity() == 1);
+  assert(bounded.readHour(nullptr, 0) == -1 && !bounded.done());
+  Record one;
+  assert(bounded.readHour(&one, 1) == 1 && one.start == start + 1200 && bounded.done());
 
   // An interrupted replacement leaves only a temporary file. A damaged
   // trailing record in an existing slot does not prevent earlier valid rows.
@@ -235,6 +267,8 @@ int main() {
   std::ofstream(slot, std::ios::binary | std::ios::app) << "partial record";
   output = download(start + 1800);
   assert(output.substr(output.find('\n') + 1) == second + third);
+  uploads = collectUploads(start + 1800);
+  assert(uploads.size() == 1 && uploads.front().start == start + 600);
   assert(save({start + 1800, 1, 27, 0, 57, 0}));
   output = download(start + 2400);
   assert(output.find("2024-01-01T00:30:00Z,1,27.000,0.000,57.000,0.000") != std::string::npos);
@@ -245,6 +279,9 @@ int main() {
   assert(download(later + WINDOW_SECONDS).find("2024-01-03T01:00:00Z,1,29.000") != std::string::npos);
   output = download(start + 2400);
   assert(output.find('\n') + 1 == output.size());
+  assert(collectUploads(start + 2400).empty());
+  uploads = collectUploads(later + 2 * WINDOW_SECONDS);
+  assert(uploads.size() == 1 && uploads.front().start == later);
 }
 '''
 

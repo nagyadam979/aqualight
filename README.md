@@ -12,7 +12,7 @@ Az új, kétboardos rendszer fejlesztői átadása a [kommunikációs és megval
 
 **Előkészített, nem telepített változás:** GPIO-alapú I²C-buszhelyreállítás; helyi szenzorteszt és ESP32-C3 fordítási egység ellenőrizve. Teljes build és hardveres próba még hátravan. A szenzor- és BLE-hiba nyitott. [Részletek](docs/INCIDENS-2026-11-20.md).
 
-**Aktuális üzemi firmware: terrárium 1.4.10, LED-szalag 1.4.3.** A PWM és az AHT20 külön helyi feladatban fut. Az AUTO mindkét üzemi profilon érvényes idő után az aznapi mentett programot folytatja, újraindítás után is. Idő nélkül 0% a kimenet. A kézi felülbírálás újrainduláskor OFF-ra vált, a fényerőértékek és görbék megmaradnak. A közvetlen BLE-kezelés integrálva van; felhős mérésfeltöltés és felhős firmware-frissítés nem lesz. A dokumentum későbbi verziózott részei korábbi kiadásokat is leírnak. [Aktuális egyszerűsített terv](KOMMUNIKACIOS_TERV.md)
+**Aktuális üzemi firmware: terrárium 1.5.3, LED-szalag 1.5.0.** A PWM és az AHT20 külön helyi feladatban fut. Az AUTO mindkét üzemi profilon érvényes idő után az aznapi mentett programot folytatja, újraindítás után is. Idő nélkül 0% a kimenet. A kézi felülbírálás újrainduláskor OFF-ra vált, a fényerőértékek és görbék megmaradnak. A közvetlen BLE-kezelés integrálva van. Az `aqualight_cloud` profil óránként feltölti a naplózott méréseket. A dokumentum későbbi verziózott részei korábbi kiadásokat is leírnak. [Aktuális egyszerűsített terv](KOMMUNIKACIOS_TERV.md)
 
 **Előzmény – az 1.3.4 telepítésekor:** 2026. november 19-én az **1.3.4 USB-n felkerült a terráriumra**, az alkalmazáskép visszaellenőrzésével. Előtte teljes flashmentés készült. A partíciós tábla, a beállítások és a mérési tár helye változatlan; az élő API igazolja a mód, a görbék és a kézi értékek megőrzését. A firmware a hibás I²C-átvitel utáni külön címpróbát elhagyja, amely a korábbi változatban a szenzorhibát processzorhibává tehette. A LED-szalagra abban a telepítési lépésben még nem került új firmware. [Ellenőrzési eredmények](docs/TELEPITES-1.3.4.md).
 
@@ -26,9 +26,9 @@ ESP32-C3 SuperMini terráriumvilágítás teljes spektrumú (lila, kék + piros)
 
 Az 1.4.0 USB-n a terráriumra került. A normál firmware-ben a BLE a Wi-Fi/webfelület és az ESP-NOW mellett fut. Az automata világítás, a mérés és a mentett beállítások megmaradnak. A korábbi BLE-only pilot külön profilként marad elérhető.
 
-- [Áttekintés, mindkét lámpa élő állapota](https://led-control-terrarium1.web.app/): kapcsolódás nélkül mutatja a terrárium és a szalag hirdetett állapotát (hőmérséklet, páratartalom, mód, kimenet, jelzők, chiphőmérséklet). A lámpák kártyáiról nyílik a vezérlés.
-- [Terrárium vezérlése, két csatorna](https://led-control-terrarium1.web.app/terrarium.html): válaszd az **AquaTerrarium** eszközt.
-- [LED-szalag vezérlése, egy csatorna](https://led-control-terrarium1.web.app/led-strip.html): válaszd az **Aqua szalag** eszközt.
+- **Áttekintés, mindkét lámpa élő állapota**: kapcsolódás nélkül mutatja a terrárium és a szalag hirdetett állapotát (hőmérséklet, páratartalom, mód, kimenet, jelzők, chiphőmérséklet). A lámpák kártyáiról nyílik a vezérlés.
+- **Terrárium vezérlése, két csatorna**: válaszd az **AquaTerrarium** eszközt.
+- **LED-szalag vezérlése, egy csatorna**: válaszd az **Aqua szalag** eszközt.
 
 **Előkészítve (1.5.0, még nincs telepítve):** a BLE 2. protokollja elhagyja a PIN-es rendszerpárosítást; az állapot szabadon olvasható, a parancsokat az oldal egy 128 bites vezérlőkulccsal írja alá. A bevezetés sorrendje kötött, lásd [BLE 2. protokoll](docs/BLE-PROTOKOLL-2.md). Az alábbi leírás a jelenleg telepített 1.4.x működését írja le.
 
@@ -88,6 +88,10 @@ node test_ble_ui.cjs
 ```
 
 NimBLE-Arduino: rögzített `2.5.2`. Kiadási könyvtár: `ble-web/dist`; a külön Sites-forrástár és projektazonosító a `ble-web/` alatt marad, privát firmware-konfiguráció nélkül. A build- és forráshasheket a `diagnostics/1.4.0-ble-artifacts.json` rögzíti. A böngészős vizuális ellenőrzést a számítógépes böngészővezérlés elérhetetlensége korlátozta; a valódi JavaScriptet futtató BLE- és UI-tesztek sikeresek.
+
+A felhős grafikon telepítéséhez helyben rendeld az `aqualight` Hosting-célt a saját oldalhoz a Firebase CLI-vel. A hozzárendelés az ignorált `.firebaserc` fájlba kerül. A `ble-web/firebase-sdk.local.json` egyetlen `sdkBase` mezője a moduláris Firebase SDK-t kiszolgáló HTTPS-könyvtár címe, záró perjellel. Az exportáló ezt külön futásidejű fájlként másolja.
+
+Az `aqualight_cloud` firmware-profil a `.ota-credentials-cloud.json` helyi fájlból kapja a `projectId`, `apiKey`, `refreshToken`, `tokenHost` és `firestoreHost` mezőket. A két kiszolgálót hosztnévként add meg. A fájl jogosultsága `0600`.
 
 ## Master/slave architektúra – 1.3
 

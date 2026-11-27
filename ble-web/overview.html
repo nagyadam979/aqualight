@@ -4,10 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b1116">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
 <title>AquaLight · áttekintés</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1116;--panel:#141e25;--line:#293740;--text:#eff5f7;--muted:#91a4af;--warm:#d898f4;--cool:#81cdec;--mint:#80c6ad;--danger:#ff9e98;--radius:22px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-*{box-sizing:border-box}
+*{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:radial-gradient(ellipse at 12% 0%,#46342220,transparent 42%),radial-gradient(ellipse at 95% 20%,#21516a1c,transparent 45%),var(--bg);color:var(--text);font-size:15px;line-height:1.5;min-width:300px}
 main{max-width:720px;margin:0 auto;padding:22px 16px 40px}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:0}
@@ -26,9 +28,23 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-variant-numeric:tabular-
 .btn{font:inherit;color:var(--text);background:#202d35;border:1px solid var(--line);border-radius:14px;padding:9px 16px;text-decoration:none;cursor:pointer;display:inline-block}
 .btn.primary{background:#d4e8e8;color:#122027;border-color:#d4e8e8}
 .btn[disabled]{opacity:.45;cursor:default}
-.note{color:var(--muted);font-size:13px;margin:10px 0 0}
+.note{color:var(--muted);font-size:13px;margin:10px 0 0}.note code{overflow-wrap:anywhere}
+.app-details summary{cursor:pointer}.app-details dd{overflow-wrap:anywhere}
 .stale-values{opacity:.55}
 #unsupported{color:var(--danger);margin-bottom:14px}
+.history-meta{margin:0;color:var(--muted);font-size:13px}
+.history-plot{margin:18px 0 0}
+.history-plot figcaption{font-size:13px;font-weight:600;margin-bottom:5px}
+.history-grid{display:grid;grid-template-columns:44px minmax(0,1fr);gap:6px}
+.history-y,.history-x{display:flex;justify-content:space-between;color:var(--muted);font-size:10px;font-variant-numeric:tabular-nums;line-height:1}
+.history-y{display:block;position:relative;font-size:11px}
+.history-y span{position:absolute;right:2px;transform:translateY(-50%);white-space:nowrap}
+.history-x{margin:6px 0 0 50px;gap:8px}
+.history-plot svg{display:block;width:100%;height:104px;overflow:visible;background:#10191f;border-radius:5px}
+.history-gridlines{fill:none;stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
+.history-line{fill:none;stroke:var(--warm);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+#humidityHistory .history-line{stroke:var(--cool)}
+@media(min-width:550px){.history-plot svg{height:125px}}
 </style>
 </head>
 <body>
@@ -53,9 +69,9 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-variant-numeric:tabular-
         <dt>Jel</dt><dd data-role="rssi">—</dd>
       </dl>
     </div>
-    <p class="note" data-role="note">Válaszd ki a terráriumot egyszer, utána az oldal figyeli.</p>
+    <p class="note" data-role="note"></p>
     <div class="actions">
-      <button class="btn primary" data-role="choose">Eszköz kiválasztása és figyelés</button>
+      <button class="btn primary" data-role="choose">Hirdetés engedélyezése</button>
       <button class="btn" data-role="chooseAll">Nem látszik? Szűrő nélkül</button>
       <a class="btn" data-role="control">Vezérlés →</a>
     </div>
@@ -77,22 +93,59 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;font-variant-numeric:tabular-
         <dt>Jel</dt><dd data-role="rssi">—</dd>
       </dl>
     </div>
-    <p class="note" data-role="note">Válaszd ki a szalagot egyszer, utána az oldal figyeli.</p>
+    <p class="note" data-role="note"></p>
     <div class="actions">
-      <button class="btn primary" data-role="choose">Eszköz kiválasztása és figyelés</button>
+      <button class="btn primary" data-role="choose">Hirdetés engedélyezése</button>
       <button class="btn" data-role="chooseAll">Nem látszik? Szűrő nélkül</button>
       <a class="btn" data-role="control">Vezérlés →</a>
     </div>
   </section>
 
-  <p class="note">A lámpa csak akkor hirdeti az állapotát, ha éppen nincs telefon csatlakoztatva hozzá. Ha a vezérlő oldalon kapcsolódsz egy lámpához, annak a kártyája itt elhallgat, amíg le nem bontod a kapcsolatot. A „lapka hőmérséklete” a vezérlőchip melegedését mutatja, nem a levegőét.</p>
+  <section class="card" id="cloudHistory" aria-labelledby="cloudHistoryTitle">
+    <div class="head"><h2 id="cloudHistoryTitle">Terrárium · az elmúlt 48 óra</h2></div>
+    <p class="history-meta" id="historyStatus" role="status">Előzmények betöltése…</p>
+    <div id="historyPlots" hidden>
+      <figure class="history-plot" id="temperatureHistory">
+        <figcaption>Hőmérséklet · °C</figcaption>
+        <div class="history-grid"><div class="history-y" aria-hidden="true"></div><svg aria-label="A terrárium hőmérsékletének alakulása" role="img" viewBox="0 0 600 100" preserveAspectRatio="none"><path class="history-gridlines"/><path class="history-line"/></svg></div>
+        <div class="history-x" aria-hidden="true"></div>
+      </figure>
+      <figure class="history-plot" id="humidityHistory">
+        <figcaption>Páratartalom · %</figcaption>
+        <div class="history-grid"><div class="history-y" aria-hidden="true"></div><svg aria-label="A terrárium páratartalmának alakulása" role="img" viewBox="0 0 600 100" preserveAspectRatio="none"><path class="history-gridlines"/><path class="history-line"/></svg></div>
+        <div class="history-x" aria-hidden="true"></div>
+      </figure>
+      <p class="note">A vonalszakadások hiányzó 10 perces méréseket jelölnek. Az időpontok a készüléked helyi idejében láthatók.</p>
+    </div>
+    <div class="actions">
+      <button class="btn primary" type="button" id="historySignIn" hidden>Belépés Google-fiókkal</button>
+      <button class="btn" type="button" id="historyReload" hidden>Frissítés</button>
+      <button class="btn" type="button" id="historySignOut" hidden>Kijelentkezés</button>
+    </div>
+  </section>
+
+  <details class="note app-details">
+    <summary>App és Bluetooth</summary>
+    <dl>
+      <dt>Webcím</dt><dd><code id="appOrigin">—</code></dd>
+      <dt>Megnyitás</dt><dd id="appMode">—</dd>
+      <dt>Verzió</dt><dd><code id="appBuild">__AQUA_BUILD__</code></dd>
+      <dt>Mentett Bluetooth-engedélyek</dt><dd id="appGrants">—</dd>
+    </dl>
+    <p>A Chrome webcímenként tárolja a lámpák Bluetooth-engedélyét. Ha a Chrome újranyitás után 0 engedélyt ad vissza, ellenőrizd a <code>chrome://flags/#enable-web-bluetooth-new-permissions-backend</code> beállítást.</p>
+  </details>
   <p class="note" id="offlineReady">Az oldal az első betöltés után internet nélkül is megnyitható.</p>
 </main>
 <script src="./aqua_broadcast.js"></script>
 <script src="./overview.js"></script>
+<script src="./cloud_history.js" defer></script>
 <script>
 if ('serviceWorker' in navigator) window.addEventListener('load', () => {
-  navigator.serviceWorker.register('./sw.js').catch(() => {
+  navigator.serviceWorker.register('./sw.js', {updateViaCache: 'none'}).then(registration => {
+    const update = () => registration.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) update(); });
+    update();
+  }).catch(() => {
     const note = document.getElementById('offlineReady');
     if (note) note.textContent = 'Az offline felület még nem készült el; a következő megnyitáshoz internet szükséges.';
   });

@@ -21,7 +21,11 @@ class MemoryStorage {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 // Signing uses async Web Crypto, so a request reaches the GATT writes a few turns later.
-const until = async condition => { for (let i = 0; i < 100 && !condition(); i++) await flush(); assert.ok(condition()); };
+const until = async condition => {
+  const deadline = performance.now() + 1000;
+  while (!condition() && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.ok(condition(), 'The simulated device did not receive the request');
+};
 
 class Clock {
   constructor() { this.time = 0; this.next = 0; this.timers = new Map(); this.delays = []; }
@@ -173,7 +177,7 @@ async function protocolTests() {
   for (const maxFrame of [20, 180, undefined]) {
     const {owner, transport} = fixture({maxFrame});
     await transport.connect();
-    assert.deepEqual(owner.choices[0], {filters: [{services: [UUIDS.service]}]});
+    assert.deepEqual(owner.choices[0], {filters: [{services: [UUIDS.service]}], optionalManufacturerData: [0xFFFF]});
     assert.deepEqual(owner.order, ['info', 'start', 'stop', 'start']);
     assert.equal(transport.info.maxFrame, maxFrame || 20);
     const program = '0,0;60,1;120,5;240,8;360,15;480,30;600,50;720,65;840,70;960,60;1080,45;1200,30;1300,20;1350,10;1400,1;1439,0';
@@ -222,7 +226,7 @@ async function protocolTests() {
 
   // Unfiltered search lists every device but still asks for access to the lamp service.
   const unfiltered = fixture(); await unfiltered.transport.connect(2, {all: true});
-  assert.deepEqual(unfiltered.owner.choices[0], {acceptAllDevices: true, optionalServices: [UUIDS.service]});
+  assert.deepEqual(unfiltered.owner.choices[0], {acceptAllDevices: true, optionalServices: [UUIDS.service], optionalManufacturerData: [0xFFFF]});
   assert.equal(unfiltered.transport.connected, true); unfiltered.transport.disconnect();
 
   // Cross-checked vector shared with the C++ adapter test and Python hmac.
@@ -346,7 +350,8 @@ async function protocolTests() {
   const longReply = {status: 200, body: {ok: true, data: 'x'.repeat(5546 - Buffer.byteLength(prefix))}};
   assert.equal(Buffer.byteLength(JSON.stringify(longReply)), 5546);
   slow.owner.delayedReply = id => slow.owner.replyOver(id, longReply, 25000);
-  const slowRequest = slow.transport.request('/api/state'); await flush();
+  const slowRequest = slow.transport.request('/api/state');
+  await until(() => slow.owner.requests.length === 1);
   await slow.clock.advance(25000);
   assert.equal((await slowRequest).data.length, longReply.body.data.length);
   assert.equal(slow.owner.requests.length, 1);
@@ -393,9 +398,13 @@ async function exportTests() {
     // The root page is the overview of both lamps; each lamp has its own control page.
     const overviewPage = fs.readFileSync(path.join(directory, 'index.html'), 'utf8');
     assert.match(overviewPage, /id="card-terrarium"/); assert.match(overviewPage, /id="card-strip"/);
+    assert.match(overviewPage, /<link rel="manifest" href="\.\/manifest\.webmanifest">/);
+    const buildId = overviewPage.match(/id="appBuild">([a-f0-9]{16})<\/code>/)[1];
     assert.match(overviewPage, /data-prefix="AquaTerrarium"/); assert.match(overviewPage, /data-prefix="Aqua szalag"/);
     assert.match(overviewPage, /data-control="\.\/terrarium\.html"/); assert.match(overviewPage, /data-control="\.\/led-strip\.html"/);
-    assert.match(overviewPage, /src="\.\/aqua_broadcast\.js"/); assert.match(overviewPage, /src="\.\/overview\.js"/);
+    const broadcastScript = overviewPage.match(/src="(\.\/aqua_broadcast\.js\?v=[a-f0-9]{16})"/)[1];
+    const overviewScript = overviewPage.match(/src="(\.\/overview\.js\?v=[a-f0-9]{16})"/)[1];
+    const authScript = overviewPage.match(/src="(\.\/cloud_history\.js\?v=[a-f0-9]{16})"/)[1];
     assert.doesNotMatch(overviewPage, /ble_transport|AquaBleTransport/, 'the overview never connects to a lamp');
     assert.doesNotMatch(fs.readFileSync(path.join(directory, 'overview.js'), 'utf8') + fs.readFileSync(path.join(directory, 'aqua_broadcast.js'), 'utf8'),
       /\.gatt\b|connect\(|writeValue|startNotifications/, 'passive code only');
@@ -416,22 +425,51 @@ async function exportTests() {
     assert.doesNotMatch(stripPage, /(?:passkey|pin)\s*[:=]\s*['"]?\d{6}/i);
     const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.webmanifest'), 'utf8'));
     const stripManifest = JSON.parse(fs.readFileSync(path.join(directory, 'led-strip.webmanifest'), 'utf8'));
-    assert.equal(stripManifest.start_url, './led-strip.html'); assert.match(stripManifest.name, /led-szallag/);
+    assert.equal(stripManifest.start_url, './led-strip.html'); assert.equal(stripManifest.id, stripManifest.start_url);
+    assert.match(stripManifest.name, /led-szallag/);
     assert.match(stripPage, /href=".\/led-strip.webmanifest"/);
-    assert.equal(manifest.start_url, './'); assert.equal(manifest.display, 'standalone'); assert.equal(manifest.name, 'AquaLight');
+    assert.equal(manifest.start_url, './'); assert.equal(manifest.id, manifest.start_url);
+    assert.equal(manifest.display, 'standalone'); assert.equal(manifest.name, 'AquaLight');
     const worker = fs.readFileSync(path.join(directory, 'sw.js'), 'utf8'), handlers = {}, added = [], matched = [];
-    const self = {location: {origin: 'https://aqualight.test'}, registration: {scope: 'https://aqualight.test/pilot/'},
-      addEventListener: (name, callback) => handlers[name] = callback, skipWaiting: async () => {}, clients: {claim: async () => {}}};
+    assert.ok(worker.includes(`'${buildId}'`), 'visible build ID matches the service worker cache');
+    const scope = 'https://aqualight.test/pilot/';
+    const navigated = [], deleted = [];
+    const refreshURL = scope + '?frissites=6272f2d98bbf2f9f';
+    const clients = ['', 'index.html', '?frissites=6272f2d98bbf2f9f', '?sign-in=return', 'terrarium.html', 'led-strip.html'].map(name => ({
+      url: scope + name, navigate: async url => navigated.push(url)
+    }));
+    let oldCaches = ['other-app', 'aqualight-ble-v6-previous'];
+    const self = {location: {origin: 'https://aqualight.test'}, registration: {scope},
+      addEventListener: (name, callback) => handlers[name] = callback, skipWaiting: async () => {},
+      clients: {claim: async () => {}, matchAll: async () => clients}};
     const cache = {addAll: async paths => added.push(...paths), match: async request => { matched.push(request.url); return {cached: true}; }};
-    vm.runInNewContext(worker, {self, URL, caches: {open: async () => cache, keys: async () => [], delete: async () => {}}, fetch: async () => ({network: true})});
+    let online = true;
+    vm.runInNewContext(worker, {self, URL, AbortSignal, caches: {open: async () => cache, keys: async () => oldCaches,
+      delete: async name => deleted.push(name)}, fetch: async () => {
+      if (!online) throw new Error('offline');
+      return {network: true};
+    }});
     let pending;
     handlers.install({waitUntil: promise => pending = promise}); await pending;
-    for (const asset of ['./index.html', './terrarium.html', './led-strip.html', './ble_transport.js', './aqua_broadcast.js', './overview.js']) assert.ok(added.includes(asset), asset);
+    for (const asset of ['./index.html', './terrarium.html', './led-strip.html', './ble_transport.js', broadcastScript, overviewScript, authScript])
+      assert.ok(added.includes(asset), asset);
     assert.ok(added.every(asset => !asset.includes('/api/') && !asset.includes('state')));
+    handlers.activate({waitUntil: promise => pending = promise}); await pending;
+    assert.deepEqual(deleted, ['aqualight-ble-v6-previous']);
+    assert.deepEqual(navigated, [scope, scope + 'index.html', refreshURL], 'refresh overview pages and explicit update links');
+    oldCaches = ['aqualight-ble-v7-previous'];
+    handlers.activate({waitUntil: promise => pending = promise}); await pending;
+    assert.equal(navigated.length, 3, 'subsequent releases do not interrupt open pages');
     for (const [url, method, allowed] of [
       ['https://aqualight.test/pilot/index.html', 'GET', true],
       ['https://aqualight.test/pilot/led-strip.html', 'GET', true],
+      [new URL(authScript, scope).href, 'GET', true],
+      [scope + 'cloud_history.js?v=stale', 'GET', false],
+      [scope + '?frissites=1', 'GET', false],
       ['https://aqualight.test/api/state', 'GET', false],
+      ['https://aqualight.test/__/firebase/init.json', 'GET', false],
+      [scope + 'firebase-sdk.local.json', 'GET', false],
+      ['https://aqualight.test/__/auth/handler?state=oauth', 'GET', false],
       ['https://aqualight.test/pilot/index.html?pin=123456', 'GET', false],
       ['https://other.test/pilot/index.html', 'GET', false],
       ['https://aqualight.test/pilot/index.html', 'POST', false]
@@ -440,8 +478,15 @@ async function exportTests() {
       handlers.fetch({request: {url, method}, respondWith: promise => { intercepted = true; pending = promise; }});
       assert.equal(intercepted, allowed); if (intercepted) await pending;
     }
-    assert.deepEqual(matched, ['https://aqualight.test/pilot/index.html', 'https://aqualight.test/pilot/led-strip.html']);
-    console.log('PASS BLE static export: existing Hungarian editor, PWA assets, offline UI allowlist; no hardware-state/PIN cache');
+    assert.deepEqual(matched, [scope + 'index.html', scope + 'led-strip.html', new URL(authScript, scope).href]);
+    const openOverview = () => handlers.fetch({request: {url: scope, method: 'GET', mode: 'navigate'},
+      respondWith: promise => { pending = promise; }});
+    openOverview();
+    assert.equal((await pending).network, true, 'online overview loads the current deployment');
+    online = false;
+    openOverview();
+    assert.equal((await pending).cached, true, 'offline overview remains available');
+    console.log('PASS BLE static export: PWA update from legacy cache, current online overview, offline fallback, and OAuth routes bypass the cache');
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 }
 

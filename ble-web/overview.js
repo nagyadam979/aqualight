@@ -24,16 +24,17 @@
   function view(watcher, single) {
     if (!watcher.supported) return {pill: 'Nem támogatott', pillClass: '', values: null, note: 'Ez a böngésző nem tud Bluetooth-eszközt figyelni.'};
     if (!watcher.canWatch) return {pill: 'Chrome-beállítás kell', pillClass: 'stale', values: null, blocked: true,
-      note: root.AquaBroadcast.FLAG_HINT + ' A vezérlés enélkül is működik.'};
+      note: root.AquaBroadcast.FLAG_HINT};
+    if (watcher.restoring) return {pill: 'Figyelés indítása…', pillClass: '', values: null, note: ''};
     if (!watcher.watching) return {pill: 'Nincs kiválasztva', pillClass: '', values: null,
-      note: watcher.lastError || 'Válaszd ki a lámpát egyszer, utána az oldal figyeli.'};
+      note: watcher.lastError || (watcher.canResume ? 'Engedélyezd ezt a lámpát az automatikus figyeléshez.' : root.AquaBroadcast.PERSISTENCE_HINT)};
     const last = watcher.last;
     if (!last) return {pill: 'Várakozás…', pillClass: '', values: null,
-      note: 'Még nem érkezett hirdetés. Ha a lámpához éppen csatlakoztatva van egy telefon, az nem hirdet.'};
+      note: watcher.lastError || 'A lámpa akkor hirdet, amikor nincs hozzá Bluetooth-kapcsolat. Ha korábban csak vezérléshez engedélyezted, válaszd ki itt is.'};
     const age = watcher.ageSeconds(), stale = age > STALE_AFTER_SECONDS, s = last.status;
     return {
       pill: stale ? 'Nem hirdet · ' + age + ' mp' : 'Élő · ' + age + ' mp', pillClass: stale ? 'stale' : 'live', stale,
-      note: stale ? 'A lámpa nem hirdet: lehet, hogy csatlakoztatva van, ki van kapcsolva, vagy nincs hatótávolságban. Az utolsó ismert értékek láthatók.' : '',
+      note: watcher.lastError || (stale ? 'Az utolsó ismert értékek láthatók. A lámpa hirdetése a kapcsolat bontása vagy a hatótávolságba visszatérés után folytatódhat.' : ''),
       values: {
         temperature: number(s.temperature, 1, ' °C'), humidity: number(s.humidity, 0, ' %'),
         mode: MODE_LABELS[s.mode] || '—', warm: s.warm + ' %', cool: single ? '' : ' · ' + s.cool + ' %',
@@ -59,9 +60,9 @@
         part('health').classList.toggle('bad', v.values.healthBad);
         part('cool').textContent = v.values.cool;
       }
-      part('choose').textContent = watcher.watching ? 'Másik eszköz kiválasztása' : 'Eszköz kiválasztása és figyelés';
-      part('choose').disabled = !!v.blocked;
-      if (part('chooseAll')) part('chooseAll').disabled = !!v.blocked;
+      part('choose').textContent = watcher.watching ? 'Eszköz újraválasztása' : 'Hirdetés engedélyezése';
+      part('choose').disabled = !!v.blocked || watcher.choosing;
+      if (part('chooseAll')) part('chooseAll').disabled = part('choose').disabled;
     };
     watcher.addEventListener('update', render);
     watcher.addEventListener('state', render);
@@ -78,12 +79,54 @@
     const lamps = [['card-terrarium', false], ['card-strip', true]];
     const supported = !!(bluetooth && typeof bluetooth.requestDevice === 'function') && root.isSecureContext !== false;
     doc.getElementById('unsupported').hidden = supported;
-    for (const [id, single] of lamps) {
+    const appOrigin = doc.getElementById('appOrigin'), appMode = doc.getElementById('appMode');
+    const appGrants = doc.getElementById('appGrants');
+    if (appOrigin) appOrigin.textContent = root.location?.origin || '—';
+    if (appMode) {
+      const standalone = root.matchMedia?.('(display-mode: standalone)').matches || root.navigator?.standalone === true;
+      appMode.textContent = standalone ? 'Telepített app' : 'Böngészőlap';
+    }
+    const watchers = lamps.map(([id, single]) => {
       const card = doc.getElementById(id);
       const watcher = new root.AquaBroadcast.BroadcastWatcher({namePrefix: card.dataset.prefix, bluetooth: supported ? bluetooth : null});
       bind(card, watcher, {single, setInterval: (fn, ms) => root.setInterval(fn, ms)});
-      if (supported) watcher.resume();
+      return watcher;
+    });
+    if (!supported || typeof bluetooth.getDevices !== 'function') {
+      if (appGrants) appGrants.textContent = 'Nem kérdezhető le ebben a böngészőben';
+      if (!supported) return;
     }
+    let retry;
+    const resume = () => {
+      // A standalone launch can be visible before its document receives focus.
+      if (doc.hidden) return;
+      let permitted;
+      const getPermitted = () => permitted ??= Promise.resolve().then(() => bluetooth.getDevices()).then(devices => {
+        if (appGrants) appGrants.textContent = devices.length + ' eszköz';
+        return devices;
+      }, error => {
+        if (appGrants) appGrants.textContent = 'Sikertelen lekérés';
+        throw error;
+      });
+      return Promise.all(watchers.map(watcher => watcher.resume(getPermitted)));
+    };
+    const foreground = () => {
+      root.clearTimeout(retry);
+      retry = root.setTimeout(resume, 1500);
+      return resume();
+    };
+    const pause = () => {
+      root.clearTimeout(retry);
+      watchers.forEach(watcher => watcher.pause());
+    };
+    doc.addEventListener('visibilitychange', () => { if (doc.hidden) pause(); else foreground(); });
+    root.addEventListener('blur', pause);
+    root.addEventListener('focus', foreground);
+    root.addEventListener('pagehide', pause);
+    root.addEventListener('pageshow', foreground);
+    bluetooth.addEventListener?.('availabilitychanged', event => { if (event.value) foreground(); });
+    root.setInterval(() => { if (watchers.some(watcher => watcher.scanStopped)) foreground(); }, 4000);
+    return foreground();
   }
 
   root.AquaOverview = {view, healthText, uptimeText, bind, start, STALE_AFTER_SECONDS};

@@ -171,19 +171,23 @@ class NimBLEServer {public:NimBLEServerCallbacks* callbacks=nullptr;NimBLEServic
 };
 class NimBLEAdvertising {public:bool started=false,startOkay=true;unsigned startCalls=0,stopCalls=0;
  unsigned advertisementCalls=0,scanResponseCalls=0;bool advertisementOkay=true,scanResponseOkay=true;
- NimBLEAdvertisementData advertisement,scanResponse;void(*afterScanResponse)()=nullptr;
+ NimBLEAdvertisementData advertisement,scanResponse;void(*afterScanResponse)()=nullptr;void(*afterStop)()=nullptr;
  bool isAdvertising()const{return started;}
  uint16_t minInterval=0,maxInterval=0;void setMinInterval(uint16_t v){minInterval=v;}void setMaxInterval(uint16_t v){maxInterval=v;}
  void enableScanResponse(bool b){assert(b);}bool addServiceUUID(const char*){return true;}
  bool setName(const char*){return true;}
  bool setAdvertisementData(const NimBLEAdvertisementData&d){++advertisementCalls;if(!advertisementOkay)return false;advertisement=d;return true;}
  bool setScanResponseData(const NimBLEAdvertisementData&d){++scanResponseCalls;if(!scanResponseOkay)return false;scanResponse=d;if(afterScanResponse)afterScanResponse();return true;}
- bool start(){++startCalls;if(!startOkay)return false;started=true;return true;}bool stop(){++stopCalls;started=false;return true;}
+ bool start(){++startCalls;if(!startOkay)return false;started=true;return true;}
+ bool stop(){++stopCalls;started=false;if(afterStop)afterStop();return true;}
 };
 class NimBLEDevice {public:
  inline static NimBLEServer* server=nullptr;inline static NimBLEAdvertising adv;
- inline static bool failInit=false,bonding=false,mitm=false,sc=false;inline static uint32_t passkey=0;
- static bool init(const std::string&){return !failInit;}static bool deinit(bool){delete server;server=nullptr;return true;}
+ inline static bool failInit=false,failDeinit=false,bonding=false,mitm=false,sc=false;inline static uint32_t passkey=0;
+ inline static unsigned deinitCalls=0;
+ static bool init(const std::string&){return !failInit;}
+ static bool deinit(bool clearAll){++deinitCalls;assert(clearAll);if(failDeinit)return false;
+  delete server;server=nullptr;adv.started=false;adv.advertisement={};adv.scanResponse={};return true;}
  static void setSecurityAuth(bool b,bool m,bool s){bonding=b;mitm=m;sc=s;}
  static void setSecurityPasskey(uint32_t p){passkey=p;}static void setSecurityIOCap(int i){assert(i==BLE_HS_IO_DISPLAY_ONLY);}
  static bool setMTU(uint16_t mtu){assert(mtu==183);return true;}
@@ -236,6 +240,7 @@ bool authenticated=false;
 bool receiveRequest(char*t,size_t cap,size_t*n,uint16_t*id){return blelink::receiveRequest(t,cap,n,id,&authenticated);}
 int main(){
  static const uint8_t key[KEY_SIZE]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};static const uint8_t zero[KEY_SIZE]={};
+ assert(!suspend()&&!resume());
  Config c;c.channels=2;c.name="Aqua-Test";c.commandKey=key;c.version="1.4.0-ble";
  Config bad=c;bad.commandKey=nullptr;assert(!begin(bad));bad=c;bad.commandKey=zero;assert(!begin(bad));
  bad=c;bad.version="bad\"json";assert(!begin(bad));
@@ -253,7 +258,7 @@ int main(){
  // An unencrypted, unpaired phone is a normal client in protocol 2.
  NimBLEConnInfo peer;peer.encrypted=false;peer.authenticated=false;peer.keySize=0;s->peerInfo=peer;
  nextRandom=0x10;s->callbacks->onConnect(s,peer);poll(0);
- assert(connected());auto one=request(1,"{}");
+ assert(connected()&&!suspend());auto one=request(1,"{}");
  tx->callbacks->onSubscribe(tx,peer,1);info->callbacks->onRead(info,peer);
  assert(info->value.find("\"maxFrame\":20")!=std::string::npos&&info->value.find("1.4.0-ble")!=std::string::npos);
  assert(info->value.find("\"protocol\":2,\"auth\":\"hmac-sha256\",\"nonce\":\"101112131415161718191a1b1c1d1e1f\"")!=std::string::npos);
@@ -362,6 +367,7 @@ int main(){
  // active; the payload setters support live updates without stop/start.
  auto& adv=NimBLEDevice::adv;
  const unsigned initialStarts=adv.startCalls;
+ const unsigned initialAdvertisementCalls=adv.advertisementCalls,initialScanResponseCalls=adv.scanResponseCalls;
  assert(advertising() && counters().lastDisconnectReason==0);
  assert(!s->advertiseOnDisconnectValue); // Disconnect restarts have a single owner.
  adv.advertisement={};adv.scanResponse={};
@@ -375,11 +381,11 @@ int main(){
  const unsigned disconnectCalls=s->disconnections;
  adv.advertisementOkay=false;poll(205000);
  assert(adv.startCalls==initialStarts&&adv.stopCalls==0&&s->disconnections==disconnectCalls&&advertising());
- assert(adv.advertisementCalls==2&&adv.scanResponseCalls==2);
+ assert(adv.advertisementCalls==initialAdvertisementCalls+2&&adv.scanResponseCalls==initialScanResponseCalls+2);
  assert(counters().advertisingDataFailures==1);
  adv.advertisementOkay=true;poll(210000);
  assert(adv.startCalls==initialStarts&&adv.stopCalls==0&&s->disconnections==disconnectCalls&&advertising());
- assert(adv.advertisementCalls==3&&adv.scanResponseCalls==3);
+ assert(adv.advertisementCalls==initialAdvertisementCalls+3&&adv.scanResponseCalls==initialScanResponseCalls+3);
  assert(counters().advertisingDataFailures==1);
 
  // Either application or stack connection state vetoes all refresh/start work.
@@ -434,8 +440,33 @@ int main(){
  uint8_t tooLong[blebroadcast::SCAN_RESPONSE_LIMIT]={};assert(!setBroadcast(tooLong,sizeof(tooLong))); // Would overflow 31 bytes.
  snapshot.mode=1;blebroadcast::encode(snapshot,packet);assert(setBroadcast(packet,sizeof(packet)));
  poll(30000);assert(adv.scanResponse.manufacturer[3]==char(0x12)); // Sensor ok + manual.
- NimBLEDevice::deinit(true);vQueueDelete(queue);
- std::puts("PASS BLE adapter: no OS pairing, per-connection nonce, HMAC accept/reject/cross-connection replay, fresh TX handle, idle slot release/wrap/retry, MTU/INFO, paced maximum request, bounded queue/RX/TX, finite backpressure, generation guards and payload-safe advertising recovery");
+
+ // Refuse a new client accepted while the stop command is completing.
+ adv.afterStop=[](){NimBLEDevice::server->connectedCount=1;};
+ assert(!suspend()&&ready()&&queue);
+ adv.afterStop=nullptr;s->connectedCount=0;
+ NimBLEDevice::failDeinit=true;
+ assert(!suspend()&&ready()&&queue&&NimBLEDevice::server==s);
+ poll(30001);assert(advertising()); // Failed stop leaves the existing stack recoverable.
+ NimBLEDevice::failDeinit=false;
+ assert(suspend()&&!ready()&&!connected()&&!advertising()&&!queue&&!NimBLEDevice::server);
+ const unsigned stopped=NimBLEDevice::deinitCalls;
+ assert(suspend()&&NimBLEDevice::deinitCalls==stopped);
+ poll(31000);assert(!advertising()&&!queue);
+ NimBLEDevice::failInit=true;assert(!resume()&&!queue);
+ NimBLEDevice::failInit=false;
+ adv.startOkay=false;assert(!resume()&&!queue&&!NimBLEDevice::server);
+ adv.startOkay=true;assert(resume()&&resume()&&ready()&&advertising()&&queue&&queue->items.empty());
+ assert(adv.minInterval==400&&adv.maxInterval==480&&adv.advertisement.service==SERVICE_UUID&&adv.scanResponse.name=="Aqua-Test");
+ assert(adv.scanResponse.manufacturer.size()==sizeof(packet)&&std::memcmp(adv.scanResponse.manufacturer.data(),packet,sizeof(packet))==0);
+ s=NimBLEDevice::server;rx=s->service->chars[0];info=s->service->chars[2];s->peerInfo=peer;
+ s->callbacks->onConnect(s,peer);poll(31001);
+ info->callbacks->onRead(info,peer);assert(info->value.find("1.4.0-ble")!=std::string::npos);
+ rx->write(signedFrame.data,signedFrame.length,peer);poll(31002);
+ assert(receiveRequest(text,sizeof(text),&n,&id)&&!authenticated); // No MAC crosses the new session.
+ s->callbacks->onDisconnect(s,peer,0x213);
+ assert(suspend()&&!queue);
+ std::puts("PASS BLE adapter: protocol 2, bounded queues/deadlines, fresh nonces, payload-safe advertising and reversible idle-stack suspension");
 }
 '''
 

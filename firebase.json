@@ -1,6 +1,10 @@
 {
+  "firestore": {
+    "database": "(default)",
+    "rules": "firestore.rules"
+  },
   "hosting": {
-    "site": "led-control-terrarium1",
+    "target": "aqualight",
     "public": "ble-web/dist",
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "headers": [

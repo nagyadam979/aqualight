@@ -28,7 +28,7 @@ Protocol protocol;
 QueueHandle_t queue = nullptr;
 NimBLEServer* server = nullptr;
 NimBLECharacteristic* tx = nullptr;
-bool initialized = false;
+bool configured = false, stackStarted = false, initialized = false;
 uint8_t channels = 0;
 char version[25] = {}, deviceName[25] = {};
 std::atomic<uint32_t> generation{0}, drops{0}, connects{0}, disconnects{0};
@@ -116,27 +116,31 @@ class InfoCallbacks final : public NimBLECharacteristicCallbacks {
     if (length > 0 && size_t(length) < sizeof(metadata)) characteristic->setValue(reinterpret_cast<const uint8_t*>(metadata), size_t(length));
   }
 } infoCallbacks;
-}  // namespace
 
-bool begin(const Config& config) {
-  if (initialized) return true;
-  if ((config.channels != 1 && config.channels != 2) || !config.commandKey ||
-      !config.name || !*config.name || std::strlen(config.name) > blebroadcast::MAX_NAME_LENGTH || !config.version || std::strlen(config.version) > 24) return false;
-  for (const char* p = config.version; *p; ++p)
-    if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '_')) return false;
-  NimBLEAdvertisementData nextAdvertisementPayload, nextScanResponsePayload;
-  if (!nextAdvertisementPayload.setFlags(BLE_HS_ADV_F_DISC_GEN) ||
-      !nextAdvertisementPayload.addServiceUUID(SERVICE_UUID) ||
-      !nextScanResponsePayload.setName(config.name)) return false;
-  advertisementPayload = nextAdvertisementPayload;
-  scanResponsePayload = nextScanResponsePayload;
-  uint8_t any = 0;
-  for (size_t i = 0; i < KEY_SIZE; ++i) any |= config.commandKey[i];
-  if (!any) return false;  // An all-zero key is a missing key.
-  channels = config.channels; std::strcpy(version, config.version); std::strcpy(deviceName, config.name);
-  std::memcpy(commandKey, config.commandKey, KEY_SIZE);
+bool stopStack() {
+  // deinit joins the host before deleting the server and its characteristics.
+  // The receiver's queue must live until the host has stopped using it.
+  if (stackStarted && !NimBLEDevice::deinit(true)) return false;
+  stackStarted = initialized = false;
+  server = nullptr; tx = nullptr;
+  if (queue) { vQueueDelete(queue); queue = nullptr; }
+  handle.store(NO_HANDLE, std::memory_order_release);
+  rejectHandle.store(NO_HANDLE); subscribed.store(false);
+  protocol.reset(generation.fetch_add(1, std::memory_order_acq_rel) + 1);
+  ownerHandle = NO_HANDLE;
+  idleDisconnectAttempted = idleDisconnectDone = false;
+  std::memset(connectionNonce, 0, sizeof(connectionNonce));
+  std::memset(ownerNonce, 0, sizeof(ownerNonce));
+  return true;
+}
+
+bool startStack() {
+  // If a previous, partially created server could not be deinitialized, retry
+  // its cleanup before creating a new callback queue and GATT service.
+  if (stackStarted && !stopStack()) return false;
   queue = xQueueCreate(4, sizeof(Incoming)); if (!queue) return false;
-  if (!NimBLEDevice::init(config.name)) { vQueueDelete(queue); queue = nullptr; return false; }
+  if (!NimBLEDevice::init(deviceName)) { vQueueDelete(queue); queue = nullptr; return false; }
+  stackStarted = true;
   // No pairing is requested: characteristics are open and commands carry an
   // application MAC. Bonds left by protocol 1 stay in NVS so phones that still
   // hold one can re-encrypt silently instead of failing a key lookup.
@@ -157,15 +161,55 @@ bool begin(const Config& config) {
           advertising->setMinInterval(ADVERTISING_INTERVAL_MIN);
           advertising->setMaxInterval(ADVERTISING_INTERVAL_MAX);
           advertising->enableScanResponse(true);
-          if (advertising->addServiceUUID(SERVICE_UUID) && advertising->setName(config.name) && advertising->start()) initialized = true;
+          if (advertising->setAdvertisementData(advertisementPayload) &&
+              advertising->setScanResponseData(scanResponsePayload) &&
+              advertising->start()) initialized = true;
         }
       }
     }
   }
-  if (!initialized) { NimBLEDevice::deinit(true); server = nullptr; tx = nullptr; vQueueDelete(queue); queue = nullptr; }
+  if (!initialized) stopStack();
   if (initialized) lastAdvertisingAttempt = millis();
   return initialized;
 }
+}  // namespace
+
+bool begin(const Config& config) {
+  if (configured) return resume();
+  if ((config.channels != 1 && config.channels != 2) || !config.commandKey ||
+      !config.name || !*config.name || std::strlen(config.name) > blebroadcast::MAX_NAME_LENGTH || !config.version || std::strlen(config.version) > 24) return false;
+  for (const char* p = config.version; *p; ++p)
+    if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '_')) return false;
+  uint8_t any = 0;
+  for (size_t i = 0; i < KEY_SIZE; ++i) any |= config.commandKey[i];
+  if (!any) return false;  // An all-zero key is a missing key.
+  NimBLEAdvertisementData nextAdvertisementPayload, nextScanResponsePayload;
+  if (!nextAdvertisementPayload.setFlags(BLE_HS_ADV_F_DISC_GEN) ||
+      !nextAdvertisementPayload.addServiceUUID(SERVICE_UUID) ||
+      !nextScanResponsePayload.setName(config.name)) return false;
+  advertisementPayload = nextAdvertisementPayload;
+  scanResponsePayload = nextScanResponsePayload;
+  channels = config.channels; std::strcpy(version, config.version); std::strcpy(deviceName, config.name);
+  std::memcpy(commandKey, config.commandKey, KEY_SIZE);
+  configured = true;
+  return startStack();
+}
+
+bool suspend() {
+  if (!configured) return false;
+  if (!initialized) return !stackStarted || stopStack();
+  if (connected() || server->getConnectedCount()) return false;
+  auto* advertising = NimBLEDevice::getAdvertising();
+  if (!advertising || !advertising->stop()) return false;
+  // A connection may have arrived just before the controller stopped the
+  // advertising procedure. Keep the stack up if the host has accepted it.
+  if (connected() || server->getConnectedCount()) return false;
+  lastAdvertisingAttempt = millis() - ADVERTISING_RETRY_MS;
+  return stopStack();
+}
+
+bool resume() { return initialized || (configured && startStack()); }
+
 bool ready() { return initialized; }
 bool advertising() {
   if (!initialized) return false;

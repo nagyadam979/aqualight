@@ -1,0 +1,39 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // The operator sets this document using Firebase administration.
+    // Client accounts cannot read or write it.
+    function historyAccess() {
+      return get(/databases/$(database)/documents/aqualightPrivate/historyAccess).data;
+    }
+
+    function historyReader() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == historyAccess().readerEmail;
+    }
+
+    function historyWriter() {
+      return request.auth != null && request.auth.uid == historyAccess().writerUid;
+    }
+
+    function validMeasurement(bucket) {
+      let data = request.resource.data;
+      let fields = ['windowStart', 'temperatureC', 'humidityPct', 'sampleCount', 'uploadedAt'];
+      return data.keys().hasOnly(fields) && data.keys().hasAll(fields)
+        && data.windowStart is int && bucket.matches('^[1-9][0-9]{9}$') && int(bucket) == data.windowStart
+        && data.windowStart >= 1704067200 && data.windowStart < 4102444800 && data.windowStart % 600 == 0
+        && data.temperatureC is number && data.temperatureC >= -50 && data.temperatureC <= 100
+        && data.humidityPct is number && data.humidityPct >= 0 && data.humidityPct <= 100
+        && data.sampleCount is int && data.sampleCount > 0 && data.sampleCount <= 4294967295
+        && data.uploadedAt == request.time;
+    }
+
+    match /aqualightTerrariumMeasurements/{bucket} {
+      allow get: if historyReader();
+      allow list: if historyReader() && request.query.limit <= 289;
+      allow create, update: if historyWriter() && validMeasurement(bucket);
+    }
+  }
+}

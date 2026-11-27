@@ -18,6 +18,11 @@ struct Config {
 // This module never associates, scans, switches channel, waits for its peer,
 // touches LED/I2C state or performs flash/filesystem I/O.
 bool begin(const Config& config);
+// Owner task only. Suspension deinitializes ESP-NOW but leaves Wi-Fi STA
+// untouched. It retains mesh protocol state/deadlines and configuration.
+// Failed resumes continue through the normal tick() recovery path.
+bool suspend();
+bool resume();
 bool available();
 // During a bounded STA connection attempt the radio owner passes false: RX
 // and protocol deadlines continue, but no TX or driver lifecycle calls run.

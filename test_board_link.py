@@ -323,7 +323,7 @@ ESPNOW_H = r'''
 #include <cstddef>
 #include <cstdint>
 using esp_err_t=int;
-constexpr esp_err_t ESP_OK=0,ESP_FAIL=-1;
+constexpr esp_err_t ESP_OK=0,ESP_FAIL=-1,ESP_ERR_ESPNOW_NOT_INIT=1;
 constexpr int WIFI_IF_STA=0;
 enum esp_now_send_status_t {ESP_NOW_SEND_SUCCESS,ESP_NOW_SEND_FAIL};
 struct wifi_pkt_rx_ctrl_t {uint8_t channel;};
@@ -357,7 +357,7 @@ uint32_t millis(){return fakeNow;}
 uint32_t esp_random(){return 0x12345678;}
 HostQueue* queue=nullptr;
 unsigned queueSendCalls=0,queueReceiveCalls=0,initCalls=0,deinitCalls=0,sendCalls=0;
-bool pmkOkay=true,sendOkay=true,holdCallback=false,initOkay=true;
+bool pmkOkay=true,sendOkay=true,holdCallback=false,initOkay=true,deinitOkay=true;
 recv_cb_t rxCallback=nullptr;send_cb_t txCallback=nullptr;
 uint8_t configuredMac[6],configuredPmk[16],configuredLmk[16];
 std::vector<Frame> sent;
@@ -373,7 +373,7 @@ BaseType_t xQueueReceive(QueueHandle_t q,void* data,TickType_t wait){
  return queue->receive(data);
 }
 esp_err_t esp_now_init(){++initCalls;return initOkay?ESP_OK:ESP_FAIL;}
-esp_err_t esp_now_deinit(){++deinitCalls;return ESP_OK;}
+esp_err_t esp_now_deinit(){++deinitCalls;return deinitOkay?ESP_OK:ESP_FAIL;}
 esp_err_t esp_now_set_pmk(const uint8_t* key){std::memcpy(configuredPmk,key,16);return pmkOkay?ESP_OK:ESP_FAIL;}
 esp_err_t esp_now_add_peer(const esp_now_peer_info_t* peer){
  assert(peer->encrypt && peer->channel==0 && peer->ifidx==WIFI_IF_STA);
@@ -399,6 +399,7 @@ void inject(const Frame& frame,uint8_t channel=4,const uint8_t* mac=nullptr){
 }
 
 int main(){
+ assert(!suspend()&&!resume());
  Config config;config.master=true;config.channels=2;
  const uint8_t peerMac[6]={2,4,6,8,10,12};std::memcpy(config.peerMac,peerMac,6);
  for(unsigned i=0;i<16;++i){config.pmk[i]=i+1;config.lmk[i]=i+17;}
@@ -541,8 +542,45 @@ int main(){
  fakeNow=449;tick(fakeNow);assert(deinitCalls==wrapDeinits+2);
  fakeNow=698;tick(fakeNow);assert(initCalls==wrapInits+1);
  fakeNow=699;tick(fakeNow);assert(initCalls==wrapInits+2);
- std::puts("PASS ESP-NOW adapter: encrypted config, bounded queues/RX/TX, application ACK, callback recovery/backoff, exclusive 15 s STA pause with live RX/deadlines, late callbacks, fresh resume grace and millis rollover");
- delete queue;queue=nullptr;
+
+ // Physical suspension is distinct from the STA scan pause above. Retain
+ // peer/command identity, but retire callbacks and release the RX queue.
+ holdCallback=false;
+ Protocol restoredPeer;
+ assert(restoredPeer.begin(0x01020304,1,false,fakeNow));
+ Frame peerHello;assert(restoredPeer.prepareFrame(fakeNow,peerHello));restoredPeer.sent(true);
+ inject(peerHello);tick(fakeNow);
+ const auto localBoot=localBootId(), peerBoot=peerBootId();
+ assert(online(fakeNow)&&peerBoot==0x01020304);
+ id=queueCommand("/api/mode","mode=off");assert(id);
+ const auto retiringRx=rxCallback;const auto retiringTx=txCallback;
+ deinitOkay=false;
+ assert(!suspend()&&!available()&&queue);
+ deinitOkay=true;
+ assert(suspend()&&!available()&&!queue&&!rxCallback&&!txCallback);
+ const unsigned suspendedInits=initCalls,suspendedDeinits=deinitCalls,suspendedSends=sendCalls;
+ assert(suspend()&&deinitCalls==suspendedDeinits);
+ fakeNow+=COMMAND_TIMEOUT_MS;tick(fakeNow);
+ assert(initCalls==suspendedInits&&sendCalls==suspendedSends&&commandStatus(id).phase==CommandPhase::Timeout);
+ assert(localBootId()==localBoot&&peerBootId()==peerBoot);
+ initOkay=false;
+ assert(!resume()&&!available()&&queue&&initCalls==suspendedInits+1);
+ initOkay=true;fakeNow+=999;
+ assert(!resume()&&initCalls==suspendedInits+1);
+ ++fakeNow;assert(resume()&&resume()&&available()&&initCalls==suspendedInits+2);
+ assert(std::memcmp(config.pmk,configuredPmk,16)==0&&std::memcmp(config.lmk,configuredLmk,16)==0);
+ const auto rxAttempts=queueSendCalls,acks=counters().txMacAcked;
+ wifi_pkt_rx_ctrl_t restoredControl{4};
+ esp_now_recv_info_t retiredInfo{configuredMac,nullptr,&restoredControl};
+ retiringRx(&retiredInfo,peerHello.data,static_cast<int>(peerHello.length));
+ retiringTx(nullptr,ESP_NOW_SEND_SUCCESS);
+ assert(queueSendCalls==rxAttempts&&counters().txMacAcked==acks);
+ restoredPeer.tick(fakeNow);assert(restoredPeer.publishState("fresh",5));
+ Frame peerState;assert(restoredPeer.prepareFrame(fakeNow,peerState));restoredPeer.sent(true);
+ inject(peerState);tick(fakeNow);
+ assert(receiveState(state,sizeof(state),&size)&&size==5&&std::memcmp(state,"fresh",5)==0);
+ assert(suspend()&&!queue);
+ std::puts("PASS ESP-NOW adapter: bounded RX/TX, callback recovery, scan pause, reversible driver/queue suspension, deadlines and stale callbacks");
 }
 '''
 

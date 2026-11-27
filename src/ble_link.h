@@ -25,6 +25,11 @@ struct Config {
 // starts BLE; Wi-Fi/ESP-NOW may coexist. Runtime callbacks perform no
 // application or filesystem operations.
 bool begin(const Config& config);
+// Owner task only. A connected client vetoes suspension. A successful suspend
+// releases the stack and callback queue; resume restores the last configuration
+// and advertisement. These synchronous stack calls are for maintenance windows.
+bool suspend();
+bool resume();
 void tick(uint32_t now);  // At most two RX frames and one notification attempt.
 // Returns the JSON envelope without the MAC prefix; *authenticated reports
 // whether the MAC matched this connection's nonce and the request ID.

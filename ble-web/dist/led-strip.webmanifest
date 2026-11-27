@@ -2,6 +2,7 @@
   "name": "AquaLight · led-szallag",
   "short_name": "led-szallag",
   "lang": "hu",
+  "id": "./led-strip.html",
   "start_url": "./led-strip.html",
   "scope": "./",
   "display": "standalone",
